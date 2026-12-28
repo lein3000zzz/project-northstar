@@ -41,7 +41,7 @@ const (
 )
 
 // Languages lists the languages whose projects this build can check.
-func Languages() []string { return []string{"go", "typescript"} }
+func Languages() []string { return []string{"go", "rust", "typescript"} }
 
 // Guards lists every guard level.
 func Guards() []string {
@@ -69,6 +69,8 @@ type Layer struct {
 	MayImport []string `yaml:"may_import"`
 	// External lists the third-party packages this layer may import.
 	External []string `yaml:"external,omitempty"`
+	// TestExternal lists those that only its tests may use.
+	TestExternal []string `yaml:"test_external,omitempty"`
 	// Isolate stops the layer's direct subdirectories from importing each
 	// other.
 	Isolate bool `yaml:"isolate,omitempty"`

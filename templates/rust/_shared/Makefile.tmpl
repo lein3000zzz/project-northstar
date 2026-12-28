@@ -1,0 +1,32 @@
+.DEFAULT_GOAL := build
+[[- if eq .Guard "full" ]]
+
+# See https://github.com/lein3000zzz/project-northstar#install
+NORTHSTAR ?= northstar
+[[- end ]]
+
+.PHONY: build run test
+[[- if ne .Guard "none" ]] lint[[ end ]]
+[[- if eq .Guard "full" ]] check[[ end ]]
+
+build:
+	cargo build --locked
+
+run:
+	cargo run --locked --package [[ .Name ]]
+
+test:
+	cargo test --locked --workspace
+[[- if ne .Guard "none" ]]
+
+# The compiler already refuses crates that a layer does not depend on.
+lint:
+	cargo fmt --all --check
+	cargo clippy --locked --workspace --all-targets -- --deny warnings
+[[- end ]]
+[[- if eq .Guard "full" ]]
+
+# Checks which crates each layer depends on, and that no code gets around it.
+check:
+	$(NORTHSTAR) check
+[[- end ]]

@@ -40,12 +40,12 @@ templates can only produce files: they cannot run anything.
 
 ### Languages
 
-| | Go | TypeScript |
-|---|---|---|
-| Runs on | Go 1.27 | Node.js 22.18, without a build step |
-| HTTP | fasthttp or net/http (`--http`) | Fastify |
-| Style | golangci-lint | Biome |
-| Imports in `make lint` | go-arch-lint, depguard | dependency-cruiser |
+| | Go | TypeScript | Rust |
+|---|---|---|---|
+| Needs | Go 1.27 | Node.js 22.18, without a build step | Rust 1.89 |
+| HTTP | fasthttp or net/http (`--http`) | Fastify | axum |
+| Style | golangci-lint | Biome | rustfmt, Clippy |
+| Layers without `northstar check` | go-arch-lint, depguard | dependency-cruiser | one crate per layer, so the compiler |
 
 ### Rules
 
@@ -84,14 +84,14 @@ command exits with 130 when it is cancelled, and with 143 after SIGTERM.
 
 | | Go | TypeScript | Rust |
 |---|---|---|---|
-| Hexagonal | yes | yes | next |
+| Hexagonal | yes | yes | yes |
 | Vertical slice | planned | planned | planned |
 | Modular monolith | planned | planned | planned |
 | Event-driven | planned | planned | planned |
 
 ## Development
 
-You need Go 1.27 or newer, Node.js for `make e2e`, and
+You need Go 1.27 or newer, Node.js and Rust for `make e2e`, and
 [golangci-lint](https://golangci-lint.run/docs/welcome/install/) v2.
 
 ```sh

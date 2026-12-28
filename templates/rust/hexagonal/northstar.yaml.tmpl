@@ -1,0 +1,48 @@
+# The architecture of this project and the rules it follows.
+schema: 1
+language: rust
+architecture: hexagonal
+guard: [[ .Guard ]]
+templates: [[ .Templates ]]
+
+# What the crates of each layer may depend on. Crates outside these directories
+# are rejected.
+# external lists third-party crates, and test_external those that are only for
+# tests; "*" allows any. isolate keeps the crates of a layer from depending on
+# each other.
+layers:
+  domain:
+    path: crates/domain
+    may_import: []
+  ports:
+    path: crates/ports
+    may_import: [domain]
+  app:
+    path: crates/app
+    may_import: [domain, ports]
+[[- if .Example ]]
+    external: [uuid]
+    test_external: [tokio]
+[[- end ]]
+  adapters:
+    path: crates/adapters
+    may_import: [domain, ports, app]
+    external: ["*"]
+    isolate: true
+  main:
+    path: crates/main
+    may_import: ["*"]
+    external: ["*"]
+
+# Crates and parts of the standard library that may only be used below the
+# listed directories.
+confine:
+  axum: [crates/adapters/http]
+  std::env: [crates/adapters, crates/main]
+  std::fs: [crates/adapters, crates/main]
+  std::net::TcpListener: [crates/adapters, crates/main]
+  std::net::TcpStream: [crates/adapters, crates/main]
+  std::net::ToSocketAddrs: [crates/adapters, crates/main]
+  std::net::UdpSocket: [crates/adapters, crates/main]
+  std::os: [crates/adapters, crates/main]
+  std::process: [crates/adapters, crates/main]

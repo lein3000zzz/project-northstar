@@ -1,0 +1,7 @@
+//! Interfaces between the application and the outside world.
+[[- if .Example ]]
+
+mod task;
+
+pub use task::{StorageError, TaskError, TaskRepository, TaskService};
+[[- end ]]

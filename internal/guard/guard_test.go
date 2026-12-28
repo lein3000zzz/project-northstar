@@ -49,6 +49,26 @@ func TestGoFiles(t *testing.T) {
 	}
 }
 
+func TestRustRejectsNamesThatCannotMatch(t *testing.T) {
+	for _, entry := range []string{"std", "std::", "std::fs::*", "a b", "core::net", ""} {
+		m := goManifest()
+		m.Language = "rust"
+		m.Layers["app"] = manifest.Layer{Path: "crates/app"}
+		m.Confine = map[string][]string{entry: {"crates/main"}}
+		if _, err := guard.Files(m); err == nil {
+			t.Errorf("confine accepts %q", entry)
+		}
+	}
+}
+
+func TestTestExternalIsOnlyForRust(t *testing.T) {
+	m := goManifest()
+	m.Layers["app"] = manifest.Layer{Path: "internal/app", TestExternal: []string{"example.com/x"}}
+	if _, err := guard.Files(m); err == nil {
+		t.Error("it would be ignored, which must be an error")
+	}
+}
+
 func TestGuardNoneHasNoFiles(t *testing.T) {
 	m := goManifest()
 	m.Guard = manifest.GuardNone

@@ -29,11 +29,18 @@ func Files(m *manifest.Manifest) (map[string][]byte, error) {
 	if m.Guard == manifest.GuardNone {
 		return map[string][]byte{}, nil
 	}
+	for _, name := range m.LayerNames() {
+		if m.Language != "rust" && len(m.Layers[name].TestExternal) > 0 {
+			return nil, fmt.Errorf("invalid %s: layers.%s.test_external is only available for Rust", manifest.FileName, name)
+		}
+	}
 	switch m.Language {
 	case "go":
 		return goFiles(m)
 	case "typescript":
 		return typeScriptFiles(m)
+	case "rust":
+		return rustFiles(m)
 	default:
 		return nil, fmt.Errorf("no guard is available for language %q", m.Language)
 	}

@@ -1,0 +1,42 @@
+[[- if .Example -]]
+//! Stores data in memory. Replace it with a database adapter that implements
+//! the same ports.
+
+use std::collections::HashMap;
+use std::sync::{PoisonError, RwLock};
+
+use domain::Task;
+use ports::{StorageError, TaskRepository};
+
+#[derive(Default)]
+pub struct MemoryTasks {
+    by_id: RwLock<HashMap<String, Task>>,
+}
+
+impl TaskRepository for MemoryTasks {
+    async fn save(&self, task: Task) -> Result<(), StorageError> {
+        let mut by_id = self.by_id.write().unwrap_or_else(PoisonError::into_inner);
+        by_id.insert(task.id().to_owned(), task);
+        Ok(())
+    }
+
+    async fn find(&self, id: &str) -> Result<Option<Task>, StorageError> {
+        let by_id = self.by_id.read().unwrap_or_else(PoisonError::into_inner);
+        Ok(by_id.get(id).cloned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn finds_what_was_saved() {
+        let tasks = MemoryTasks::default();
+        let task = Task::new("1", "Write docs").unwrap();
+        assert_eq!(tasks.find("1").await.unwrap(), None);
+        tasks.save(task.clone()).await.unwrap();
+        assert_eq!(tasks.find("1").await.unwrap(), Some(task));
+    }
+}
+[[- end ]]

@@ -1,0 +1,43 @@
+# [[ .Name ]]
+
+Rust HTTP service, hexagonal architecture. Dependencies point inwards:
+`crates/main` -> `crates/adapters` -> `crates/app` -> `crates/ports` -> `crates/domain`.
+
+## Rules
+
+- `crates/domain` depends on nothing else in this project.
+- `crates/ports` holds traits and their errors, and depends on `domain`.
+- `crates/app` holds use cases and depends on `domain` and `ports`, never on an adapter.
+- `crates/adapters` is the only place for HTTP, databases, and other outside systems.
+- `crates/main` wires everything together and holds no business logic.
+- Third-party crates belong in `crates/adapters` and `crates/main`. The few that inner layers may use are listed in `northstar.yaml`.
+- Inner layers do not use `std::fs`, `std::env`, `std::process`, or sockets.
+- Do not pull in files with `#[path]` or `include!`. Depend on the crate.
+- Do not add crates outside this layout.
+[[- if ne .Guard "none" ]]
+- Do not edit `northstar.yaml` to make a check pass. Fix the code. If a rule itself seems wrong, ask.
+[[- end ]]
+
+## Adding a feature
+
+1. Model it in `crates/domain`, with tests.
+2. Add the traits it needs to `crates/ports`.
+3. Write the use case in `crates/app`, tested against a fake port.
+4. Implement the ports in a crate below `crates/adapters`.
+5. Wire it in `crates/main/src/main.rs`.
+[[- if .Example ]]
+
+The task feature shows every step. Follow its shape.
+[[- end ]]
+
+## Before you finish
+
+```sh
+make test
+[[- if ne .Guard "none" ]]
+make lint
+[[- end ]]
+[[- if eq .Guard "full" ]]
+make check
+[[- end ]]
+```

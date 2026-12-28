@@ -1,0 +1,61 @@
+[[- if .Example -]]
+use std::error::Error;
+use std::fmt;
+
+/// A task was given no title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TitleEmpty;
+
+impl fmt::Display for TitleEmpty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("task title is empty")
+    }
+}
+
+impl Error for TitleEmpty {}
+
+/// Something to be done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    id: String,
+    title: String,
+}
+
+impl Task {
+    /// Returns a task with its title trimmed.
+    pub fn new(id: impl Into<String>, title: &str) -> Result<Self, TitleEmpty> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(TitleEmpty);
+        }
+        Ok(Self {
+            id: id.into(),
+            title: title.to_owned(),
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trims_the_title() {
+        let task = Task::new("1", "  Write docs ").unwrap();
+        assert_eq!((task.id(), task.title()), ("1", "Write docs"));
+    }
+
+    #[test]
+    fn refuses_an_empty_title() {
+        assert_eq!(Task::new("1", " \t"), Err(TitleEmpty));
+    }
+}
+[[- end ]]

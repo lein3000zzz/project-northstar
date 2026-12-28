@@ -1,0 +1,1138 @@
+==> .gemini/settings.json <==
+{
+  "context": {
+    "fileName": ["AGENTS.md", "GEMINI.md"]
+  }
+}
+
+==> .github/workflows/ci.yml <==
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable && rustup default stable
+      - run: make build
+      - run: make test
+
+  architecture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable && rustup default stable && rustup component add clippy rustfmt
+      - run: make lint
+      - name: Install northstar
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.0.0 --repo lein3000zzz/project-northstar \
+            --pattern '*_linux_amd64.tar.gz' --pattern checksums.txt
+          sha256sum --check --ignore-missing checksums.txt
+          mkdir northstar-bin
+          tar -xzf ./*_linux_amd64.tar.gz -C northstar-bin northstar
+          echo "$PWD/northstar-bin" >> "$GITHUB_PATH"
+      - run: make check
+
+==> .gitignore <==
+/target/
+.env
+
+.idea/
+.vscode/
+.DS_Store
+
+==> AGENTS.md <==
+# orders
+
+Rust HTTP service, hexagonal architecture. Dependencies point inwards:
+`crates/main` -> `crates/adapters` -> `crates/app` -> `crates/ports` -> `crates/domain`.
+
+## Rules
+
+- `crates/domain` depends on nothing else in this project.
+- `crates/ports` holds traits and their errors, and depends on `domain`.
+- `crates/app` holds use cases and depends on `domain` and `ports`, never on an adapter.
+- `crates/adapters` is the only place for HTTP, databases, and other outside systems.
+- `crates/main` wires everything together and holds no business logic.
+- Third-party crates belong in `crates/adapters` and `crates/main`. The few that inner layers may use are listed in `northstar.yaml`.
+- Inner layers do not use `std::fs`, `std::env`, `std::process`, or sockets.
+- Do not pull in files with `#[path]` or `include!`. Depend on the crate.
+- Do not add crates outside this layout.
+- Do not edit `northstar.yaml` to make a check pass. Fix the code. If a rule itself seems wrong, ask.
+
+## Adding a feature
+
+1. Model it in `crates/domain`, with tests.
+2. Add the traits it needs to `crates/ports`.
+3. Write the use case in `crates/app`, tested against a fake port.
+4. Implement the ports in a crate below `crates/adapters`.
+5. Wire it in `crates/main/src/main.rs`.
+
+The task feature shows every step. Follow its shape.
+
+## Before you finish
+
+```sh
+make test
+make lint
+make check
+```
+
+==> CLAUDE.md <==
+@AGENTS.md
+
+==> Cargo.toml <==
+[workspace]
+resolver = "3"
+members = [
+  "crates/domain",
+  "crates/ports",
+  "crates/app",
+  "crates/adapters/*",
+  "crates/main",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+adapter-memory = { path = "crates/adapters/memory" }
+adapter-http = { path = "crates/adapters/http" }
+app = { path = "crates/app" }
+domain = { path = "crates/domain" }
+ports = { path = "crates/ports" }
+
+axum = "0.8.9"
+http-body-util = "0.1.5"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.55.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tower = { version = "0.5.3", features = ["util"] }
+tower-http = { version = "0.7.1", features = ["catch-panic", "timeout"] }
+tracing = "0.1.45"
+tracing-subscriber = "0.3.24"
+uuid = { version = "1.30.0", features = ["v4"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+==> Makefile <==
+.DEFAULT_GOAL := build
+
+# See https://github.com/lein3000zzz/project-northstar#install
+NORTHSTAR ?= northstar
+
+.PHONY: build run test lint check
+
+build:
+	cargo build --locked
+
+run:
+	cargo run --locked --package orders
+
+test:
+	cargo test --locked --workspace
+
+# The compiler already refuses crates that a layer does not depend on.
+lint:
+	cargo fmt --all --check
+	cargo clippy --locked --workspace --all-targets -- --deny warnings
+
+# Checks which crates each layer depends on, and that no code gets around it.
+check:
+	$(NORTHSTAR) check
+
+==> README.md <==
+# orders
+
+A Rust HTTP service in a hexagonal architecture.
+
+```sh
+make run    # listens on :8080, set ADDR to change it
+make test
+make lint
+make check  # is the architecture intact?
+```
+
+`make check` needs
+[northstar](https://github.com/lein3000zzz/project-northstar#install).
+
+```sh
+curl -i localhost:8080/tasks --json '{"title":"Write the first task"}'
+curl -i localhost:8080/tasks/<id>
+```
+
+## Layout
+
+Each layer is a crate, or a directory of crates, so the compiler refuses code
+from any crate that `Cargo.toml` does not list.
+
+| Path | Holds | May depend on |
+|---|---|---|
+| `crates/domain` | Entities and business rules | nothing else in the project |
+| `crates/ports` | Interfaces between the core and the outside | `domain` |
+| `crates/app` | Use cases | `domain`, `ports` |
+| `crates/adapters` | HTTP, storage, and other outside systems | `domain`, `ports`, `app` |
+| `crates/main` | Wiring | everything |
+
+The rules are defined in [`northstar.yaml`](northstar.yaml).
+
+==> api/openapi.yaml <==
+openapi: 3.1.0
+info:
+  title: "orders"
+  version: 0.1.0
+paths:
+  /healthz:
+    get:
+      summary: Report that the service is running
+      responses:
+        "204":
+          description: Running
+  /tasks:
+    post:
+      summary: Create a task
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+  /tasks/{id}:
+    get:
+      summary: Get a task
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+components:
+  schemas:
+    Task:
+      type: object
+      required: [id, title]
+      properties:
+        id: { type: string }
+        title: { type: string }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+  responses:
+    Error:
+      description: The request failed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+==> build/package/Dockerfile <==
+# Build from the project root:
+#   docker build -f build/package/Dockerfile -t orders .
+FROM rust:1-alpine AS build
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked --package orders && cp target/release/orders /app
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /app /app
+EXPOSE 8080
+ENTRYPOINT ["/app"]
+
+==> build/package/Dockerfile.dockerignore <==
+.git
+.env
+target
+
+==> configs/example.env <==
+# Settings are read from the environment. These are the defaults.
+ADDR=:8080
+
+==> crates/adapters/AGENTS.md <==
+# Adapters
+
+One crate per outside system. This is the only layer that knows about it.
+
+- Translate at the edge: outside types stay in the adapter, domain types go in.
+- Hold no business rules.
+- Adapters do not depend on each other.
+
+==> crates/adapters/CLAUDE.md <==
+@AGENTS.md
+
+==> crates/adapters/http/Cargo.toml <==
+[package]
+name = "adapter-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+domain.workspace = true
+ports.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tower.workspace = true
+
+==> crates/adapters/http/src/error.rs <==
+use axum::Json;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use ports::TaskError;
+use serde::Serialize;
+
+/// An error as clients see it.
+pub(crate) struct ApiError {
+    pub(crate) status: StatusCode,
+    pub(crate) message: String,
+}
+
+#[derive(Serialize)]
+struct Body {
+    error: String,
+}
+
+impl ApiError {
+    pub(crate) fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn internal() -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let body = Body {
+            error: self.message,
+        };
+        (self.status, Json(body)).into_response()
+    }
+}
+
+impl From<TaskError> for ApiError {
+    fn from(error: TaskError) -> Self {
+        match error {
+            TaskError::TitleEmpty(_) => Self::new(StatusCode::BAD_REQUEST, error.to_string()),
+            TaskError::NotFound => Self::new(StatusCode::NOT_FOUND, error.to_string()),
+            TaskError::Storage(_) => {
+                tracing::error!(%error, "request failed");
+                Self::internal()
+            }
+        }
+    }
+}
+
+==> crates/adapters/http/src/lib.rs <==
+//! Serves the application over HTTP. The HTTP library is an implementation
+//! detail that no other crate sees.
+
+mod error;
+mod server;
+mod tasks;
+
+pub use server::serve;
+
+==> crates/adapters/http/src/server.rs <==
+use std::any::Any;
+use std::io;
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use ports::TaskService;
+use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tower_http::catch_panic::CatchPanicLayer;
+use tower_http::timeout::TimeoutLayer;
+
+use crate::error::ApiError;
+use crate::tasks;
+
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
+const MAX_BODY_BYTES: usize = 1 << 20;
+
+/// Serves on `address` until `stop` completes, then lets open requests finish,
+/// for a while.
+pub async fn serve<S: TaskService>(
+    address: &str,
+    tasks: S,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    let listener = TcpListener::bind(address).await?;
+    tracing::info!(address = %listener.local_addr()?, "listening");
+
+    let (stopping, stopped) = oneshot::channel();
+    let server = axum::serve(listener, router(tasks)).with_graceful_shutdown(async move {
+        stop.await;
+        let _ = stopping.send(());
+    });
+    let too_late = async {
+        if stopped.await.is_ok() {
+            tokio::time::sleep(SHUTDOWN_TIMEOUT).await;
+        }
+    };
+    tokio::select! {
+        result = server.into_future() => result,
+        () = too_late => Ok(()),
+    }
+}
+
+fn router<S: TaskService>(tasks: S) -> Router {
+    Router::new()
+        .route("/healthz", get(async || StatusCode::NO_CONTENT))
+        .merge(tasks::routes(tasks))
+        .fallback(async || ApiError::new(StatusCode::NOT_FOUND, "not found"))
+        .method_not_allowed_fallback(async || {
+            ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
+        })
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(CatchPanicLayer::custom(handle_panic))
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::REQUEST_TIMEOUT,
+            REQUEST_TIMEOUT,
+        ))
+}
+
+fn handle_panic(_cause: Box<dyn Any + Send>) -> Response {
+    tracing::error!("request panicked");
+    ApiError::internal().into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::Request;
+    use domain::Task;
+    use http_body_util::BodyExt;
+    use ports::{StorageError, TaskError};
+    use serde_json::{Value, json};
+    use tower::ServiceExt;
+
+    use super::*;
+
+    struct FakeTasks;
+
+    impl TaskService for FakeTasks {
+        async fn create(&self, title: &str) -> Result<Task, TaskError> {
+            match title {
+                "break" => Err(StorageError::new("secret detail").into()),
+                "panic" => panic!("secret detail"),
+                _ => Ok(Task::new("1", title)?),
+            }
+        }
+
+        async fn get(&self, id: &str) -> Result<Task, TaskError> {
+            match id {
+                "1" | "a b" => Ok(Task::new(id, "Write docs")?),
+                _ => Err(TaskError::NotFound),
+            }
+        }
+    }
+
+    async fn send(method: &str, path: &str, body: &str) -> (u16, String) {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let response = router(FakeTasks).oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn reports_its_health() {
+        assert_eq!(send("GET", "/healthz", "").await, (204, String::new()));
+    }
+
+    #[tokio::test]
+    async fn answers_unknown_requests_with_an_error() {
+        let not_found = r#"{"error":"not found"}"#.to_owned();
+        assert_eq!(send("GET", "/nope", "").await, (404, not_found));
+        let not_allowed = r#"{"error":"method not allowed"}"#.to_owned();
+        assert_eq!(send("POST", "/healthz", "").await, (405, not_allowed));
+    }
+
+    #[tokio::test]
+    async fn answers_task_requests() {
+        let task = json!({"id": "1", "title": "Write docs"});
+        let cases = [
+            (
+                "POST",
+                "/tasks",
+                r#"{"title":" Write docs "}"#,
+                201,
+                task.clone(),
+            ),
+            (
+                "POST",
+                "/tasks",
+                r#"{"title":" "}"#,
+                400,
+                json!({"error": "task title is empty"}),
+            ),
+            (
+                "POST",
+                "/tasks",
+                r#"{"title":"break"}"#,
+                500,
+                json!({"error": "internal error"}),
+            ),
+            (
+                "POST",
+                "/tasks",
+                r#"{"title":"panic"}"#,
+                500,
+                json!({"error": "internal error"}),
+            ),
+            ("GET", "/tasks/1", "", 200, task),
+            (
+                "GET",
+                "/tasks/a%20b",
+                "",
+                200,
+                json!({"id": "a b", "title": "Write docs"}),
+            ),
+            (
+                "GET",
+                "/tasks/2",
+                "",
+                404,
+                json!({"error": "task not found"}),
+            ),
+        ];
+        for (method, path, body, status, expected) in cases {
+            let (got, answer) = send(method, path, body).await;
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!((got, answer), (status, expected), "{method} {path} {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_bad_bodies() {
+        let large = " ".repeat(2 << 20);
+        for (body, status) in [
+            ("{}", 400),
+            (r#"{"title":5}"#, 400),
+            ("{", 400),
+            (&large, 413),
+        ] {
+            let (got, answer) = send("POST", "/tasks", body).await;
+            assert_eq!(got, status);
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            assert!(answer["error"].is_string());
+        }
+    }
+}
+
+==> crates/adapters/http/src/tasks.rs <==
+use std::sync::Arc;
+
+use axum::extract::rejection::{JsonRejection, PathRejection};
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use domain::Task;
+use ports::TaskService;
+use serde::{Deserialize, Serialize};
+
+use crate::error::ApiError;
+
+#[derive(Deserialize)]
+struct CreateTask {
+    title: String,
+}
+
+#[derive(Serialize)]
+struct TaskBody {
+    id: String,
+    title: String,
+}
+
+impl From<Task> for TaskBody {
+    fn from(task: Task) -> Self {
+        Self {
+            id: task.id().to_owned(),
+            title: task.title().to_owned(),
+        }
+    }
+}
+
+pub(crate) fn routes<S: TaskService>(tasks: S) -> Router {
+    Router::new()
+        .route("/tasks", post(create::<S>))
+        .route("/tasks/{id}", get(find::<S>))
+        .with_state(Arc::new(tasks))
+}
+
+async fn create<S: TaskService>(
+    State(tasks): State<Arc<S>>,
+    body: Result<Json<CreateTask>, JsonRejection>,
+) -> Result<(StatusCode, Json<TaskBody>), ApiError> {
+    let Json(body) = body.map_err(|rejection| match rejection.status() {
+        StatusCode::UNPROCESSABLE_ENTITY => {
+            ApiError::new(StatusCode::BAD_REQUEST, rejection.body_text())
+        }
+        status => ApiError::new(status, rejection.body_text()),
+    })?;
+    let task = tasks.create(&body.title).await?;
+    Ok((StatusCode::CREATED, Json(task.into())))
+}
+
+async fn find<S: TaskService>(
+    State(tasks): State<Arc<S>>,
+    id: Result<Path<String>, PathRejection>,
+) -> Result<Json<TaskBody>, ApiError> {
+    let Path(id) =
+        id.map_err(|rejection| ApiError::new(rejection.status(), rejection.body_text()))?;
+    Ok(Json(tasks.get(&id).await?.into()))
+}
+
+==> crates/adapters/memory/Cargo.toml <==
+[package]
+name = "adapter-memory"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+domain.workspace = true
+ports.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+==> crates/adapters/memory/src/lib.rs <==
+//! Stores data in memory. Replace it with a database adapter that implements
+//! the same ports.
+
+use std::collections::HashMap;
+use std::sync::{PoisonError, RwLock};
+
+use domain::Task;
+use ports::{StorageError, TaskRepository};
+
+#[derive(Default)]
+pub struct MemoryTasks {
+    by_id: RwLock<HashMap<String, Task>>,
+}
+
+impl TaskRepository for MemoryTasks {
+    async fn save(&self, task: Task) -> Result<(), StorageError> {
+        let mut by_id = self.by_id.write().unwrap_or_else(PoisonError::into_inner);
+        by_id.insert(task.id().to_owned(), task);
+        Ok(())
+    }
+
+    async fn find(&self, id: &str) -> Result<Option<Task>, StorageError> {
+        let by_id = self.by_id.read().unwrap_or_else(PoisonError::into_inner);
+        Ok(by_id.get(id).cloned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn finds_what_was_saved() {
+        let tasks = MemoryTasks::default();
+        let task = Task::new("1", "Write docs").unwrap();
+        assert_eq!(tasks.find("1").await.unwrap(), None);
+        tasks.save(task.clone()).await.unwrap();
+        assert_eq!(tasks.find("1").await.unwrap(), Some(task));
+    }
+}
+
+==> crates/app/AGENTS.md <==
+# App
+
+Use cases. Each one coordinates the domain and calls ports.
+
+- Depend on `domain` and `ports` only, never on an adapter.
+- Receive dependencies through constructors, as implementations of port traits.
+- Business rules belong in `domain`, not here.
+
+==> crates/app/CLAUDE.md <==
+@AGENTS.md
+
+==> crates/app/Cargo.toml <==
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+domain.workspace = true
+ports.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+==> crates/app/src/lib.rs <==
+//! Use cases, built on the domain and the ports.
+
+mod tasks;
+
+pub use tasks::Tasks;
+
+==> crates/app/src/tasks.rs <==
+use domain::Task;
+use ports::{TaskError, TaskRepository, TaskService};
+use uuid::Uuid;
+
+/// Implements [`TaskService`] on top of a repository.
+pub struct Tasks<R> {
+    repository: R,
+}
+
+impl<R: TaskRepository> Tasks<R> {
+    pub fn new(repository: R) -> Self {
+        Self { repository }
+    }
+}
+
+impl<R: TaskRepository> TaskService for Tasks<R> {
+    async fn create(&self, title: &str) -> Result<Task, TaskError> {
+        let task = Task::new(Uuid::new_v4(), title)?;
+        self.repository.save(task.clone()).await?;
+        Ok(task)
+    }
+
+    async fn get(&self, id: &str) -> Result<Task, TaskError> {
+        self.repository.find(id).await?.ok_or(TaskError::NotFound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use ports::StorageError;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct FakeTasks {
+        saved: Mutex<Vec<Task>>,
+        broken: bool,
+    }
+
+    impl TaskRepository for FakeTasks {
+        async fn save(&self, task: Task) -> Result<(), StorageError> {
+            if self.broken {
+                return Err(StorageError::new("disk full"));
+            }
+            self.saved.lock().unwrap().push(task);
+            Ok(())
+        }
+
+        async fn find(&self, id: &str) -> Result<Option<Task>, StorageError> {
+            let saved = self.saved.lock().unwrap();
+            Ok(saved.iter().find(|task| task.id() == id).cloned())
+        }
+    }
+
+    #[tokio::test]
+    async fn finds_what_it_created() {
+        let tasks = Tasks::new(FakeTasks::default());
+        let created = tasks.create("Write docs").await.unwrap();
+        assert_eq!(tasks.get(created.id()).await.unwrap(), created);
+    }
+
+    #[tokio::test]
+    async fn reports_failures() {
+        let tasks = Tasks::new(FakeTasks {
+            broken: true,
+            ..Default::default()
+        });
+        assert!(matches!(
+            tasks.create("").await,
+            Err(TaskError::TitleEmpty(_))
+        ));
+        assert!(matches!(
+            tasks.create("Write docs").await,
+            Err(TaskError::Storage(_))
+        ));
+        assert!(matches!(tasks.get("nope").await, Err(TaskError::NotFound)));
+    }
+}
+
+==> crates/domain/AGENTS.md <==
+# Domain
+
+Entities, value objects, and business rules.
+
+- Use no other crates, and nothing that does I/O.
+- Make invalid values impossible to build: keep fields private and validate in constructors.
+- Return error types declared here, so that callers can match them.
+
+==> crates/domain/CLAUDE.md <==
+@AGENTS.md
+
+==> crates/domain/Cargo.toml <==
+[package]
+name = "domain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+==> crates/domain/src/lib.rs <==
+//! Entities and business rules. This crate depends on nothing else in the
+//! project.
+
+mod task;
+
+pub use task::{Task, TitleEmpty};
+
+==> crates/domain/src/task.rs <==
+use std::error::Error;
+use std::fmt;
+
+/// A task was given no title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TitleEmpty;
+
+impl fmt::Display for TitleEmpty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("task title is empty")
+    }
+}
+
+impl Error for TitleEmpty {}
+
+/// Something to be done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    id: String,
+    title: String,
+}
+
+impl Task {
+    /// Returns a task with its title trimmed.
+    pub fn new(id: impl Into<String>, title: &str) -> Result<Self, TitleEmpty> {
+        let title = title.trim();
+        if title.is_empty() {
+            return Err(TitleEmpty);
+        }
+        Ok(Self {
+            id: id.into(),
+            title: title.to_owned(),
+        })
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn title(&self) -> &str {
+        &self.title
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trims_the_title() {
+        let task = Task::new("1", "  Write docs ").unwrap();
+        assert_eq!((task.id(), task.title()), ("1", "Write docs"));
+    }
+
+    #[test]
+    fn refuses_an_empty_title() {
+        assert_eq!(Task::new("1", " \t"), Err(TitleEmpty));
+    }
+}
+
+==> crates/main/Cargo.toml <==
+[package]
+name = "orders"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+adapter-http.workspace = true
+adapter-memory.workspace = true
+app.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+==> crates/main/src/main.rs <==
+//! Wires everything together and runs the service.
+
+use std::env;
+use std::process::ExitCode;
+
+use adapter_memory::MemoryTasks;
+use app::Tasks;
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    tracing_subscriber::fmt().init();
+
+    let mut address = env::var("ADDR").unwrap_or_else(|_| ":8080".to_owned());
+    if address.starts_with(':') {
+        address.insert_str(0, "0.0.0.0");
+    }
+    let tasks = Tasks::new(MemoryTasks::default());
+    match adapter_http::serve(&address, tasks, stop_signal()).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(%error, %address, "service failed");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Completes when the process is asked to stop.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+==> crates/ports/AGENTS.md <==
+# Ports
+
+Traits between the core and the outside. No implementations.
+
+- Speak in domain types. HTTP, SQL, and third-party types never appear here.
+- Return a `Send` future from anything that may do I/O.
+- Keep traits as small as their callers need.
+
+==> crates/ports/CLAUDE.md <==
+@AGENTS.md
+
+==> crates/ports/Cargo.toml <==
+[package]
+name = "ports"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+domain.workspace = true
+
+==> crates/ports/src/lib.rs <==
+//! Interfaces between the application and the outside world.
+
+mod task;
+
+pub use task::{StorageError, TaskError, TaskRepository, TaskService};
+
+==> crates/ports/src/task.rs <==
+use std::error::Error;
+use std::fmt;
+
+use domain::{Task, TitleEmpty};
+
+/// What the application offers to the outside.
+pub trait TaskService: Send + Sync + 'static {
+    fn create(&self, title: &str) -> impl Future<Output = Result<Task, TaskError>> + Send;
+    /// Fails with [`TaskError::NotFound`] if there is no such task.
+    fn get(&self, id: &str) -> impl Future<Output = Result<Task, TaskError>> + Send;
+}
+
+/// What the application needs from storage.
+pub trait TaskRepository: Send + Sync + 'static {
+    fn save(&self, task: Task) -> impl Future<Output = Result<(), StorageError>> + Send;
+    fn find(&self, id: &str) -> impl Future<Output = Result<Option<Task>, StorageError>> + Send;
+}
+
+/// Why a use case failed.
+#[derive(Debug)]
+pub enum TaskError {
+    TitleEmpty(TitleEmpty),
+    NotFound,
+    Storage(StorageError),
+}
+
+impl fmt::Display for TaskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TitleEmpty(error) => error.fmt(f),
+            Self::NotFound => f.write_str("task not found"),
+            Self::Storage(error) => error.fmt(f),
+        }
+    }
+}
+
+impl Error for TaskError {}
+
+impl From<TitleEmpty> for TaskError {
+    fn from(error: TitleEmpty) -> Self {
+        Self::TitleEmpty(error)
+    }
+}
+
+impl From<StorageError> for TaskError {
+    fn from(error: StorageError) -> Self {
+        Self::Storage(error)
+    }
+}
+
+/// Storage failed, for a reason that only its adapter understands.
+#[derive(Debug)]
+pub struct StorageError(Box<dyn Error + Send + Sync>);
+
+impl StorageError {
+    pub fn new(cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
+        Self(cause.into())
+    }
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "storage failed: {}", self.0)
+    }
+}
+
+impl Error for StorageError {}
+
+==> northstar.yaml <==
+# The architecture of this project and the rules it follows.
+schema: 1
+language: rust
+architecture: hexagonal
+guard: full
+templates: 0.2.0
+
+# What the crates of each layer may depend on. Crates outside these directories
+# are rejected.
+# external lists third-party crates, and test_external those that are only for
+# tests; "*" allows any. isolate keeps the crates of a layer from depending on
+# each other.
+layers:
+  domain:
+    path: crates/domain
+    may_import: []
+  ports:
+    path: crates/ports
+    may_import: [domain]
+  app:
+    path: crates/app
+    may_import: [domain, ports]
+    external: [uuid]
+    test_external: [tokio]
+  adapters:
+    path: crates/adapters
+    may_import: [domain, ports, app]
+    external: ["*"]
+    isolate: true
+  main:
+    path: crates/main
+    may_import: ["*"]
+    external: ["*"]
+
+# Crates and parts of the standard library that may only be used below the
+# listed directories.
+confine:
+  axum: [crates/adapters/http]
+  std::env: [crates/adapters, crates/main]
+  std::fs: [crates/adapters, crates/main]
+  std::net::TcpListener: [crates/adapters, crates/main]
+  std::net::TcpStream: [crates/adapters, crates/main]
+  std::net::ToSocketAddrs: [crates/adapters, crates/main]
+  std::net::UdpSocket: [crates/adapters, crates/main]
+  std::os: [crates/adapters, crates/main]
+  std::process: [crates/adapters, crates/main]
+

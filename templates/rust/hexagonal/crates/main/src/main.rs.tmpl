@@ -1,0 +1,48 @@
+//! Wires everything together and runs the service.
+
+use std::env;
+use std::process::ExitCode;
+[[- if .Example ]]
+
+use adapter_memory::MemoryTasks;
+use app::Tasks;
+[[- end ]]
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    tracing_subscriber::fmt().init();
+
+    let mut address = env::var("ADDR").unwrap_or_else(|_| ":8080".to_owned());
+    if address.starts_with(':') {
+        address.insert_str(0, "0.0.0.0");
+    }
+[[- if .Example ]]
+    let tasks = Tasks::new(MemoryTasks::default());
+    match adapter_http::serve(&address, tasks, stop_signal()).await {
+[[- else ]]
+    match adapter_http::serve(&address, stop_signal()).await {
+[[- end ]]
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(%error, %address, "service failed");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Completes when the process is asked to stop.
+async fn stop_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}

@@ -10,6 +10,10 @@ languages:
         title: HTTP library
         default: fasthttp
         values: [fasthttp, nethttp]
+  rust:
+    title: Rust
+    architectures:
+      hexagonal: Domain in the middle, ports around it, adapters outside
   typescript:
     title: TypeScript
     architectures:
