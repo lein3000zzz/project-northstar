@@ -1,11 +1,14 @@
 package e2e
 
 import (
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/lein3000zzz/project-northstar/internal/cli"
 )
@@ -108,8 +111,12 @@ func TestTypeScriptRulesFire(t *testing.T) {
 			if tt.rule != "" || tt.onlyCheck {
 				wantCode = 1
 			}
-			if code := cli.Run([]string{"check", dir}, t.Output(), t.Output()); code != wantCode {
+			var found strings.Builder
+			if code := cli.Run([]string{"check", dir}, &found, t.Output()); code != wantCode {
 				t.Errorf("check exited with %d, want %d", code, wantCode)
+			}
+			if wantCode != 0 && !strings.HasPrefix(found.String(), tt.file) {
+				t.Errorf("check did not report %s:\n%s", tt.file, found.String())
 			}
 		})
 	}
@@ -118,4 +125,47 @@ func TestTypeScriptRulesFire(t *testing.T) {
 func exists(name string) bool {
 	_, err := os.Stat(name)
 	return err == nil
+}
+
+// TestTypeScriptShutdown stops a server while a client keeps a connection open
+// without finishing its request.
+func TestTypeScriptShutdown(t *testing.T) {
+	t.Parallel()
+	dir := newTypeScript(t)
+	command(t, dir, "npm", "ci", "--omit=dev")
+
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := free.Addr().String()
+	if err := free.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := projectCommand(t, dir, "node", "src/main/index.ts")
+	server.Env = append(server.Env, "ADDR="+address)
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var client net.Conn
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if client, err = net.Dial("tcp", address); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal(err)
+		}
+	}
+	defer func() { _ = client.Close() }()
+	if _, err := client.Write([]byte("GET /healthz HTTP/1.1\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	timeout := time.AfterFunc(30*time.Second, func() { _ = server.Process.Kill() })
+	defer timeout.Stop()
+	if err := server.Wait(); err != nil {
+		t.Errorf("the server did not stop by itself: %v", err)
+	}
 }

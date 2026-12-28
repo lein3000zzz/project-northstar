@@ -398,6 +398,23 @@ module.exports = {
     },
     {
       "name": "confine-10",
+      "comment": "node:inspector is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?inspector(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-11",
       "comment": "node:module is only allowed in src/adapters, src/main, tests.",
       "severity": "error",
       "from": {
@@ -414,7 +431,7 @@ module.exports = {
       }
     },
     {
-      "name": "confine-11",
+      "name": "confine-12",
       "comment": "node:net is only allowed in src/adapters, src/main, tests.",
       "severity": "error",
       "from": {
@@ -431,7 +448,41 @@ module.exports = {
       }
     },
     {
-      "name": "confine-12",
+      "name": "confine-13",
+      "comment": "node:process is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?process(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-14",
+      "comment": "node:repl is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?repl(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-15",
       "comment": "node:sqlite is only allowed in src/adapters, src/main, tests.",
       "severity": "error",
       "from": {
@@ -448,7 +499,7 @@ module.exports = {
       }
     },
     {
-      "name": "confine-13",
+      "name": "confine-16",
       "comment": "node:tls is only allowed in src/adapters, src/main, tests.",
       "severity": "error",
       "from": {
@@ -465,7 +516,7 @@ module.exports = {
       }
     },
     {
-      "name": "confine-14",
+      "name": "confine-17",
       "comment": "node:vm is only allowed in src/adapters, src/main, tests.",
       "severity": "error",
       "from": {
@@ -482,7 +533,24 @@ module.exports = {
       }
     },
     {
-      "name": "confine-15",
+      "name": "confine-18",
+      "comment": "node:wasi is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?wasi(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-19",
       "comment": "node:worker_threads is only allowed in src/adapters, src/main, tests.",
       "severity": "error",
       "from": {
@@ -652,6 +720,7 @@ paths:
               schema: { $ref: "#/components/schemas/Task" }
         "400": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
         "500": { $ref: "#/components/responses/Error" }
   /tasks/{id}:
     get:
@@ -667,7 +736,9 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Task" }
+        "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "414": { $ref: "#/components/responses/Error" }
         "500": { $ref: "#/components/responses/Error" }
 components:
   schemas:
@@ -789,11 +860,15 @@ confine:
   node:http: [src/adapters, src/main, tests]
   node:http2: [src/adapters, src/main, tests]
   node:https: [src/adapters, src/main, tests]
+  node:inspector: [src/adapters, src/main, tests]
   node:module: [src/adapters, src/main, tests]
   node:net: [src/adapters, src/main, tests]
+  node:process: [src/adapters, src/main, tests]
+  node:repl: [src/adapters, src/main, tests]
   node:sqlite: [src/adapters, src/main, tests]
   node:tls: [src/adapters, src/main, tests]
   node:vm: [src/adapters, src/main, tests]
+  node:wasi: [src/adapters, src/main, tests]
   node:worker_threads: [src/adapters, src/main, tests]
 
 ==> package.json <==
@@ -838,7 +913,11 @@ One directory per outside system. This is the only layer that knows about it.
 @AGENTS.md
 
 ==> src/adapters/http/server.ts <==
-import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import Fastify, {
+  type FastifyError,
+  type FastifyInstance,
+  type FastifyReply,
+} from "fastify";
 import { TaskNotFoundError, TaskTitleEmptyError } from "../../domain/task.ts";
 import type { TaskService } from "../../ports/tasks.ts";
 import { registerTasks } from "./tasks.ts";
@@ -855,6 +934,11 @@ export function newServer(
     logger: options.log,
     requestTimeout,
     bodyLimit: maxBodyBytes,
+    ajv: { customOptions: { coerceTypes: false } },
+    frameworkErrors: (error, _request, reply) => {
+      const status = error.statusCode ?? 400;
+      (reply as FastifyReply).code(status).send({ error: error.message });
+    },
   });
   server.setErrorHandler<FastifyError>((error, request, reply) => {
     const status = statusOf(error);
@@ -1024,14 +1108,24 @@ import { Tasks } from "../app/tasks.ts";
 
 const address = process.env.ADDR || ":8080";
 const separator = address.lastIndexOf(":");
-const host = address.slice(0, Math.max(separator, 0)) || "0.0.0.0";
+const host =
+  address.slice(0, Math.max(separator, 0)).replace(/^\[|\]$/g, "") || "0.0.0.0";
 const port = Number(address.slice(separator + 1));
 
 const server = newServer(new Tasks(new MemoryTasks()));
 
-// Lets open requests finish. A second signal ends the process at once.
+const shutdownTimeout = 10_000;
+
+// Lets open requests finish, for a while. A second signal ends the process at
+// once.
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.once(signal, () => void server.close());
+  process.once(signal, () => {
+    setTimeout(
+      () => server.server.closeAllConnections(),
+      shutdownTimeout,
+    ).unref();
+    void server.close();
+  });
 }
 
 try {
@@ -1137,6 +1231,7 @@ describe("server", () => {
 
   it.each([
     ["a missing title", "{}", 400],
+    ["a title that is not text", '{"title":5}', 400],
     ["broken JSON", "{", 400],
     ["a body that is too large", " ".repeat(2 << 20), 413],
   ])("refuses %s", async (_name, payload, status) => {
@@ -1155,6 +1250,7 @@ describe("server", () => {
     ["/tasks/1", 200, { id: "1", title: "Write docs" }],
     ["/tasks/a%20b", 200, { id: "a b", title: "Write docs" }],
     ["/tasks/2", 404, { error: "task not found" }],
+    ["/tasks/%zz", 400, { error: expect.any(String) }],
   ])("gets %s", async (url, status, body) => {
     const response = await server.inject(url);
     expect(response.statusCode).toBe(status);

@@ -35,7 +35,7 @@ the ones built into the binary. Downloads are verified against a checksum, and
 templates can only produce files: they cannot run anything.
 
 - `--offline` uses the built-in templates and never touches the network.
-- `--template-version 0.1.0` uses exactly that version, or fails. A project's
+- `--template-version 0.2.0` uses exactly that version, or fails. A project's
   version is recorded in its `northstar.yaml`.
 
 ### Languages

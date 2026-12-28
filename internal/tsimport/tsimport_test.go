@@ -3,6 +3,7 @@ package tsimport
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -38,9 +39,11 @@ func TestFind(t *testing.T) {
 		{"dynamic template", "import(`a`)", []string{"1 a"}},
 		{"import type expression", `let a: import("a").A`, []string{"1 a"}},
 		{"spread", `[...require("a")]`, []string{"1 a"}},
-		{"computed", "import(a); import(`a/${b}`); require('a' + b)", []string{"1 ?", "1 ?", "1 ?"}},
+		{"computed", "import(`a/${b}`); require('a' + b); import(a)", []string{"1 ?", "1 ?"}},
+		{"indirect", `require.call(null, "a"); require?.("b"); require.resolve("c")`, []string{"1 ?", "1 ?"}},
+		{"methods", "interface A { import(a: string): B; require?: C }\nclass D { async import(a) {} require() {} }", nil},
 		{"escaped", `import "\x61\u0062\u{63}"`, []string{"1 abc"}},
-		{"references", "/// <reference path=\"a.ts\" />\n/// <reference types='b' />", []string{"1 ./a.ts", "2 b"}},
+		{"references", "/// <reference path=\"a.ts\" />\n/// <reference resolution-mode=\"import\" types='b' />", []string{"1 ./a.ts", "2 b"}},
 
 		{"not imports", `import.meta.url; x.import("a"); x.require("b"); ({ import: "c" })`, nil},
 		{"in a string", `const a = 'import "a"'`, nil},
@@ -52,18 +55,32 @@ func TestFind(t *testing.T) {
 		{"after objects in a template", "`${ { a: { b: 1 } }.a }`; import('c')", []string{"1 c"}},
 		{"after a line continuation", "const a = 'x\\\ny'\nimport 'b'", []string{"3 b"}},
 		{"after a script header", "#!/usr/bin/env node\nimport 'a'", []string{"2 a"}},
+		{"after a regular expression behind a condition", "if (a) /`/.test(b);\nimport type { c } from 'c'", []string{"2 c"}},
+		{"after a regular expression behind a block", "if (a) {}\n/`/.test(b);\nimport type { c } from 'c'", []string{"3 c"}},
+		{"after a division by a call", "a = (b) / 2; import('c'); d = (e) / 2", []string{"1 c"}},
+		{"after other line ends", "// a\rimport 'b' // c\u2028import 'd'", []string{"1 b", "1 d"}},
+		{"many without an end", strings.Repeat("import a ", 100_000), nil},
 		{"unfinished", "import {", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got []string
-			for _, i := range Find(tt.source) {
+			imports, _ := Find(tt.source)
+			for _, i := range imports {
 				got = append(got, fmt.Sprintf("%d %s", i.Line, orComputed(i.Path)))
 			}
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("got %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestFindReportsCutSource(t *testing.T) {
+	for source, want := range map[string]bool{"import 'a'": true, "a = `b`": true, "a = `b": false, "a = `b${c}`": true, "a = `b${c}": false, "/* a": false} {
+		if _, complete := Find(source); complete != want {
+			t.Errorf("Find(%q) complete = %v, want %v", source, complete, want)
+		}
 	}
 }
 

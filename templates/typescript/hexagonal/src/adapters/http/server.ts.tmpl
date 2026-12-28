@@ -1,4 +1,8 @@
-import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import Fastify, {
+  type FastifyError,
+  type FastifyInstance,
+  type FastifyReply,
+} from "fastify";
 [[- if .Example ]]
 import { TaskNotFoundError, TaskTitleEmptyError } from "../../domain/task.ts";
 import type { TaskService } from "../../ports/tasks.ts";
@@ -21,6 +25,11 @@ export function newServer(options = { log: true }): FastifyInstance {
     logger: options.log,
     requestTimeout,
     bodyLimit: maxBodyBytes,
+    ajv: { customOptions: { coerceTypes: false } },
+    frameworkErrors: (error, _request, reply) => {
+      const status = error.statusCode ?? 400;
+      (reply as FastifyReply).code(status).send({ error: error.message });
+    },
   });
   server.setErrorHandler<FastifyError>((error, request, reply) => {
     const status = statusOf(error);

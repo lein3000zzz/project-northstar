@@ -115,11 +115,15 @@ confine:
   node:http: [src/adapters, src/main, tests]
   node:http2: [src/adapters, src/main, tests]
   node:https: [src/adapters, src/main, tests]
+  node:inspector: [src/adapters, src/main, tests]
   node:module: [src/adapters, src/main, tests]
   node:net: [src/adapters, src/main, tests]
+  node:process: [src/adapters, src/main, tests]
+  node:repl: [src/adapters, src/main, tests]
   node:sqlite: [src/adapters, src/main, tests]
   node:tls: [src/adapters, src/main, tests]
   node:vm: [src/adapters, src/main, tests]
+  node:wasi: [src/adapters, src/main, tests]
   node:worker_threads: [src/adapters, src/main, tests]
 
 ==> package.json <==
@@ -148,7 +152,11 @@ confine:
 }
 
 ==> src/adapters/http/server.ts <==
-import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import Fastify, {
+  type FastifyError,
+  type FastifyInstance,
+  type FastifyReply,
+} from "fastify";
 
 const requestTimeout = 10_000;
 const maxBodyBytes = 1 << 20;
@@ -159,6 +167,11 @@ export function newServer(options = { log: true }): FastifyInstance {
     logger: options.log,
     requestTimeout,
     bodyLimit: maxBodyBytes,
+    ajv: { customOptions: { coerceTypes: false } },
+    frameworkErrors: (error, _request, reply) => {
+      const status = error.statusCode ?? 400;
+      (reply as FastifyReply).code(status).send({ error: error.message });
+    },
   });
   server.setErrorHandler<FastifyError>((error, request, reply) => {
     const status = statusOf(error);
@@ -191,14 +204,24 @@ import { newServer } from "../adapters/http/server.ts";
 
 const address = process.env.ADDR || ":8080";
 const separator = address.lastIndexOf(":");
-const host = address.slice(0, Math.max(separator, 0)) || "0.0.0.0";
+const host =
+  address.slice(0, Math.max(separator, 0)).replace(/^\[|\]$/g, "") || "0.0.0.0";
 const port = Number(address.slice(separator + 1));
 
 const server = newServer();
 
-// Lets open requests finish. A second signal ends the process at once.
+const shutdownTimeout = 10_000;
+
+// Lets open requests finish, for a while. A second signal ends the process at
+// once.
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
-  process.once(signal, () => void server.close());
+  process.once(signal, () => {
+    setTimeout(
+      () => server.server.closeAllConnections(),
+      shutdownTimeout,
+    ).unref();
+    void server.close();
+  });
 }
 
 try {

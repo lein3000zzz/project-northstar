@@ -22,7 +22,7 @@ func tsManifest() *manifest.Manifest {
 	}
 }
 
-const tsPackage = `{"name": "demo", "dependencies": {"fastify": "5", "@scope/lib": "1"}}`
+const tsPackage = `{"name": "demo", "dependencies": {"fastify": "5", "@scope/lib": "1", "other": "1"}}`
 
 func tsFiles(t *testing.T, m *manifest.Manifest, files map[string]string) string {
 	t.Helper()
@@ -34,7 +34,7 @@ func tsFiles(t *testing.T, m *manifest.Manifest, files map[string]string) string
 		"src/adapters/web/a.ts":   "import fastify from \"fastify\";\nimport http from \"http\";\nimport \"../../app/tasks\";\n",
 		"src/adapters/disk/a.ts":  "import \"other\";\n",
 		"src/adapters/disk/b.tsx": "import { a } from \"./a.js\";\nexport const b = <p>Don't</p>;\n",
-		"src/main/index.ts":       "import \"../adapters/web/a.ts\";\nawait import(process.argv[2]);\n",
+		"src/main/index.ts":       "import \"../adapters/web/a.ts\";\nawait import(process.argv[2]);\nrequire(x);\n",
 		"node_modules/x/index.js": "import \"fastify\";\n",
 		"dist/main.js":            "import \"fastify\";\n",
 	}, files)
@@ -62,10 +62,37 @@ func TestTypeScriptRules(t *testing.T) {
 		{"without extension", map[string]string{domain: `import "../app/tasks";`}, []string{"import src/domain/x.ts:1"}},
 		{"of a directory", map[string]string{domain: `import "../app";`, "src/app/index.ts": ""}, []string{"import src/domain/x.ts:1"}},
 		{"missing file", map[string]string{domain: `import "../app/later.ts";`}, []string{"import src/domain/x.ts:1"}},
-		{"missed by the scanner", map[string]string{domain: "if (a) /`/.test(b);\nimport(\"../app/tasks.ts\");"}, []string{"import src/domain/x.ts"}},
+		{"after a regular expression", map[string]string{domain: "if (a) /`/.test(b);\nimport(\"../app/tasks.ts\");"}, []string{"import src/domain/x.ts:2"}},
+		{"missed by the scanner", map[string]string{domain: "if (a </`/) {}\nimport(\"../app/tasks.ts\");"}, []string{"import src/domain/x.ts", "syntax src/domain/x.ts"}},
 		{"in JavaScript", map[string]string{"src/domain/x.js": `import "../app/tasks.ts";`}, []string{"import src/domain/x.js:1"}},
 		{"in a declaration file", map[string]string{"src/domain/x.d.ts": `import type { a } from "../app/tasks.ts";`}, []string{"import src/domain/x.d.ts:1"}},
 		{"in a hidden directory", map[string]string{"src/domain/.x/x.ts": `import "../../app/tasks.ts";`}, []string{"import src/domain/.x/x.ts:1"}},
+
+		{"computed from a variable", map[string]string{domain: "await import(a);"}, []string{"import src/domain/x.ts:1"}},
+		{"computed where any layer but not any package is allowed", map[string]string{"src/app/x.ts": "await import(a);"}, []string{"import src/app/x.ts:1"}},
+		{"require under another name", map[string]string{"src/domain/x.cjs": "const load = require;\nload(\"../app/tasks.ts\");"}, []string{"import src/domain/x.cjs:1"}},
+		{"methods named like imports", map[string]string{
+			domain: "export interface A { import(a: string): void; require(b: boolean): void }\nexport class B { async import(a: string) { return a } }",
+		}, nil},
+		{"in .mts and .cts files", map[string]string{"src/domain/x.mts": `import "../app/tasks.ts";`, "src/domain/y.cts": `import "../app/tasks.ts";`}, []string{"import src/domain/x.mts:1", "import src/domain/y.cts:1"}},
+		{"in a file that looks like settings", map[string]string{"src/domain/x.config.ts": `import "../app/tasks.ts";`}, []string{"import src/domain/x.config.ts:1"}},
+		{"unfinished template", map[string]string{domain: "export const a = 1;\n`"}, []string{"syntax src/domain/x.ts", "syntax src/domain/x.ts:2"}},
+
+		// Paths that Node.js reads as URLs.
+		{"fragment", map[string]string{domain: `import "../app/tasks.ts#/../../domain/task.ts";`}, []string{"import src/domain/x.ts:1"}},
+		{"query", map[string]string{domain: `import "../app/tasks.ts?/../../domain/task.ts";`}, []string{"import src/domain/x.ts:1"}},
+		{"percent", map[string]string{domain: `import "./%2e%2e/app/tasks.ts";`}, []string{"import src/domain/x.ts:1"}},
+		{"backslash", map[string]string{domain: `import "./..\\app\\tasks.ts";`}, []string{"import src/domain/x.ts:1"}},
+		{"tab", map[string]string{domain: `import "./.\t./app/tasks.ts";`}, []string{"import src/domain/x.ts:1"}},
+		{"empty part", map[string]string{domain: `import ".//../app/tasks.ts";`}, []string{"import src/domain/x.ts:1"}},
+		{"out of a package", map[string]string{"src/adapters/disk/x.ts": `import "other/../fastify/fastify.js";`}, []string{"import src/adapters/disk/x.ts:1"}},
+
+		// Files that would not be read.
+		{"file without extension", map[string]string{"src/domain/impl": `import "../app/tasks.ts";`, domain: `import "./impl";`}, []string{"import src/domain/x.ts:1"}},
+		{"file with another extension", map[string]string{"src/domain/impl.txt": "", "src/domain/x.cjs": `require("./impl.txt");`}, []string{"import src/domain/x.cjs:1"}},
+		{"extension in capitals", map[string]string{"src/domain/impl.TS": ""}, []string{"layout src/domain/impl.TS"}},
+		{"data", map[string]string{"src/domain/a.json": "{}", domain: `import a from "./a.json" with { type: "json" };`}, nil},
+		{"declaration without code", map[string]string{"src/domain/a.d.ts": "", domain: `import type { a } from "./a.js";`}, nil},
 
 		// Detours.
 		{"alias in tsconfig.json", map[string]string{
@@ -74,11 +101,37 @@ func TestTypeScriptRules(t *testing.T) {
 		{"alias in package.json", map[string]string{
 			"package.json": strings.Replace(tsPackage, "{", `{"imports": {"#app/*": "./src/app/*"},`, 1), domain: `import "#app/tasks.ts";`,
 		}, []string{"import src/domain/x.ts:1"}},
+		{"alias that depends on a condition", map[string]string{
+			"package.json":    strings.Replace(tsPackage, "{", `{"imports": {"#x": {"module-sync": "./src/app/tasks.ts", "types": ["./src/adapters/disk/a.ts"], "default": "./src/domain/task.ts"}},`, 1),
+			"src/domain/x.ts": `import "#x";`,
+		}, []string{"import src/domain/x.ts:1", "import src/domain/x.ts:1"}},
+		{"alias to a package", map[string]string{
+			"package.json": strings.Replace(tsPackage, "{", `{"imports": {"#web": "fastify"},`, 1), "src/adapters/disk/x.ts": `import "#web";`,
+		}, []string{"confine src/adapters/disk/x.ts:1"}},
+		{"alias to Node", map[string]string{
+			"package.json": strings.Replace(tsPackage, "{", `{"imports": {"#web": "node:http"},`, 1), domain: `import "#web";`,
+		}, []string{"confine src/domain/x.ts:1"}},
+		{"tsconfig.json that hides a package", map[string]string{
+			"tsconfig.json": `{"compilerOptions": {"paths": {"fastify": ["./src/domain/task.ts"]}}}`, domain: `import "fastify";`,
+		}, []string{"confine src/domain/x.ts:1", "import src/domain/x.ts:1"}},
+		{"tsconfig.json in a layer", map[string]string{
+			"src/domain/tsconfig.json": `{"compilerOptions": {"paths": {"fastify": ["./task.ts"]}}}`, domain: `import "fastify";`,
+		}, []string{"confine src/domain/x.ts:1", "import src/domain/x.ts:1"}},
+		{"package.json in a layer", map[string]string{"src/domain/package.json": `{"imports": {"#x": "../app/tasks.ts"}}`}, []string{"layout src/domain"}},
 		{"alias to nowhere", map[string]string{web: `import "#x";`}, []string{"import src/adapters/web/x.ts:1"}},
-		{"the project by name", map[string]string{web: `import "demo/src/main/index.ts";`}, []string{"import src/adapters/web/x.ts:1"}},
+		{"the project by name", map[string]string{
+			"package.json": strings.Replace(tsPackage, "{", `{"exports": {"./*": "./src/main/*"},`, 1), web: `import "demo/index.ts";`,
+		}, []string{"import src/adapters/web/x.ts:1"}},
 		{"local package", map[string]string{
 			"package.json": strings.Replace(tsPackage, `"5"`, `"5", "local": "file:./local"`, 1), web: `import "local";`,
 		}, []string{"import src/adapters/web/x.ts:1"}},
+		{"linked package", map[string]string{
+			"package.json": strings.Replace(tsPackage, `"5"`, `"5", "a": "link:./a", "b": "portal:./b"`, 1), web: "import \"a\";\nimport \"b\";",
+		}, []string{"import src/adapters/web/x.ts:1", "import src/adapters/web/x.ts:2"}},
+		{"installed package under another name", map[string]string{
+			"tsconfig.json":                 `{"compilerOptions": {"paths": {"web": ["./node_modules/fastify/index.js"]}}}`,
+			"node_modules/fastify/index.js": "", "src/adapters/disk/x.ts": `import "web";`,
+		}, []string{"confine src/adapters/disk/x.ts:1"}},
 		{"workspace package", map[string]string{
 			"packages/a/package.json": `{"name": "@demo/a"}`, "packages/a/index.ts": "", web: `import "@demo/a";`,
 		}, []string{"import src/adapters/web/x.ts:1"}},
@@ -94,7 +147,14 @@ func TestTypeScriptRules(t *testing.T) {
 
 		// Packages.
 		{"package where none is allowed", map[string]string{domain: `import "@scope/lib";`}, []string{"import src/domain/x.ts:1"}},
-		{"package that is not listed", map[string]string{"src/app/x.ts": `import "@scope/library";`}, []string{"import src/app/x.ts:1"}},
+		{"package that is not listed", map[string]string{"src/app/x.ts": `import "other";`}, []string{"import src/app/x.ts:1"}},
+		{"package that is not a dependency", map[string]string{web: `import "nope";`}, []string{"import src/adapters/web/x.ts:1"}},
+		{"package that only has types", map[string]string{
+			"package.json": strings.Replace(tsPackage, `"5"`, `"5", "@types/geojson": "1"`, 1), web: `import type { Point } from "geojson";`,
+		}, nil},
+		{"npm package named like a module of Node", map[string]string{
+			"package.json": strings.Replace(tsPackage, `"5"`, `"5", "sqlite": "1"`, 1), domain: `import "sqlite";`,
+		}, []string{"import src/domain/x.ts:1"}},
 		{"confined package", map[string]string{"src/adapters/disk/x.ts": `import type { A } from "fastify/types";`}, []string{"confine src/adapters/disk/x.ts:1"}},
 		{"confined module", map[string]string{domain: `import "http";`}, []string{"confine src/domain/x.ts:1"}},
 		{"confined module by full name", map[string]string{domain: `import "node:http";`}, []string{"confine src/domain/x.ts:1"}},
@@ -111,7 +171,8 @@ func TestTypeScriptRules(t *testing.T) {
 		{"import of tool settings", map[string]string{web: `import "../../../vitest.config.ts";`}, []string{"import src/adapters/web/x.ts:1"}},
 		{"import of built code", map[string]string{web: `import "../../../dist/main.js";`}, []string{"import src/adapters/web/x.ts:1"}},
 		{"packages inside a layer", map[string]string{"src/domain/node_modules/x/index.js": ""}, []string{"layout src/domain/node_modules"}},
-		{"package.json around the layers", map[string]string{"src/package.json": `{"name": "inner"}`, domain: `import "http";`}, []string{"confine src/domain/x.ts:1"}},
+		{"package.json around the layers", map[string]string{"src/package.json": `{"name": "inner"}`, domain: `import "http";`}, []string{"confine src/domain/x.ts:1", "layout src"}},
+		{"tool files in the root", map[string]string{".prettierrc.cjs": "", "vitest.setup.ts": "", "env.d.ts": ""}, nil},
 
 		{"syntax error does not hide the rest", map[string]string{domain: "import {", "src/domain/y.ts": `import "http";`}, []string{"confine src/domain/y.ts:1", "syntax src/domain/x.ts:1"}},
 		{"same name, different extension", map[string]string{"src/domain/task.js": "export {};"}, nil},
@@ -158,4 +219,18 @@ func TestTypeScriptFailsWhenItCannotCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTypeScriptProjectNamedLikeADependency(t *testing.T) {
+	m := tsManifest()
+	expect(t, tsFiles(t, m, map[string]string{"package.json": "\uFEFF" + strings.Replace(tsPackage, "demo", "fastify", 1)}), m)
+}
+
+func TestTypeScriptProjectInsideNodeModules(t *testing.T) {
+	m := tsManifest()
+	outer := filepath.Join(t.TempDir(), "node_modules")
+	if err := os.Rename(tsFiles(t, m, nil), outer); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, outer, m)
 }

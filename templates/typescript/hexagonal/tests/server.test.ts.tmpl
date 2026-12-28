@@ -68,6 +68,7 @@ describe("server", () => {
 
   it.each([
     ["a missing title", "{}", 400],
+    ["a title that is not text", '{"title":5}', 400],
     ["broken JSON", "{", 400],
     ["a body that is too large", " ".repeat(2 << 20), 413],
   ])("refuses %s", async (_name, payload, status) => {
@@ -86,6 +87,7 @@ describe("server", () => {
     ["/tasks/1", 200, { id: "1", title: "Write docs" }],
     ["/tasks/a%20b", 200, { id: "a b", title: "Write docs" }],
     ["/tasks/2", 404, { error: "task not found" }],
+    ["/tasks/%zz", 400, { error: expect.any(String) }],
   ])("gets %s", async (url, status, body) => {
     const response = await server.inject(url);
     expect(response.statusCode).toBe(status);
