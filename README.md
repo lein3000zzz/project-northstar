@@ -18,8 +18,8 @@ The rules live in the project's `northstar.yaml`. After changing them, run
 | `--guard` | What you get |
 |---|---|
 | `none` | The project only |
-| `lint` | Import rules checked by the project's own linters and CI |
-| `full` (default) | The same, plus `northstar check`, which also catches imports hidden from the linters and changes to their generated configuration |
+| `lint` | Import rules checked by existing linters, in `make lint` and CI |
+| `full` (default) | The same, plus `northstar check`, which also catches adapters that import each other, imports hidden from the linters, and changes to the generated configuration |
 
 `northstar.yaml` is the source of truth, so `check` cannot tell whether a change
 to it was intended. Review those changes like you would review code.

@@ -10,7 +10,6 @@ language: go
 architecture: hexagonal
 guard: full
 templates: 0.1.0
-tools: {go-arch-lint: v1.19.3}
 layers:
   domain: {path: internal/domain, may_import: []}
   app: {path: internal/app, may_import: [domain]}
@@ -38,8 +37,8 @@ func TestParseRejects(t *testing.T) {
 		{"absolute path", "internal/domain", "/domain", "not a plain directory path"},
 		{"glob in a path", "internal/domain", "internal/*", "not a plain directory path"},
 		{"project root as a path", "internal/domain", ".", "not a plain directory path"},
-		{"shared path", "internal/domain", "internal/app", "already belongs to layer app"},
-		{"floating tool version", "v1.19.3", "latest", "not an exact version"},
+		{"shared path", "internal/domain", "internal/app", "overlaps with layer app"},
+		{"nested path", "internal/domain", "internal/app/domain", "overlaps with layer app"},
 		{"confined to nowhere", "[internal/app]", "[]", "list at least one directory"},
 		{"second document", "net/http: [internal/app]\n", "net/http: [internal/app]\n---\nschema: 1\n", "single YAML document"},
 	}

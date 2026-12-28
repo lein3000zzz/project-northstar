@@ -9,12 +9,10 @@ guard: [[ .Guard ]]
 templates: [[ .Templates ]]
 options:
   http: [[ .Options.http ]]
-tools:
-  go-arch-lint: v1.19.3
 
 # What each layer may import. Code outside these directories is rejected.
 # external lists third-party packages; "*" allows any. isolate keeps a layer's
-# direct subdirectories from importing each other.
+# direct subdirectories from importing each other (northstar check only).
 layers:
   domain:
     path: internal/domain
@@ -45,4 +43,8 @@ confine:
 [[- end ]]
   net$: [internal/adapters, cmd]
   net/http: [internal/adapters, cmd]
+  net/rpc: [internal/adapters, cmd]
+  net/smtp: [internal/adapters, cmd]
   os/exec: [internal/adapters, cmd]
+  plugin: [internal/adapters, cmd]
+  syscall: [internal/adapters, cmd]

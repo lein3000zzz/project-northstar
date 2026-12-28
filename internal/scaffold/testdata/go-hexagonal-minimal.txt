@@ -293,12 +293,10 @@ guard: none
 templates: 0.1.0
 options:
   http: fasthttp
-tools:
-  go-arch-lint: v1.19.3
 
 # What each layer may import. Code outside these directories is rejected.
 # external lists third-party packages; "*" allows any. isolate keeps a layer's
-# direct subdirectories from importing each other.
+# direct subdirectories from importing each other (northstar check only).
 layers:
   domain:
     path: internal/domain
@@ -327,5 +325,9 @@ confine:
   github.com/valyala/fasthttp: [internal/adapters/http]
   net$: [internal/adapters, cmd]
   net/http: [internal/adapters, cmd]
+  net/rpc: [internal/adapters, cmd]
+  net/smtp: [internal/adapters, cmd]
   os/exec: [internal/adapters, cmd]
+  plugin: [internal/adapters, cmd]
+  syscall: [internal/adapters, cmd]
 

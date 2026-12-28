@@ -1,10 +1,13 @@
 package guard
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+
+	"golang.org/x/mod/module"
 
 	"github.com/lein3000zzz/project-northstar/internal/manifest"
 )
@@ -44,6 +47,9 @@ type archDeps struct {
 }
 
 func goFiles(m *manifest.Manifest) (map[string][]byte, error) {
+	if err := validateGoPackages(m); err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", manifest.FileName, err)
+	}
 	arch, err := encode(goArchLint(m))
 	if err != nil {
 		return nil, fmt.Errorf("encode %s: %w", GoArchLintFile, err)
@@ -160,4 +166,26 @@ func denyPackage(pkg, desc string) []depguardDeny {
 		return []depguardDeny{{Pkg: pkg, Desc: desc}}
 	}
 	return []depguardDeny{{Pkg: pkg + "$", Desc: desc}, {Pkg: pkg + "/", Desc: desc}}
+}
+
+// validateGoPackages rejects package names that could never match an import, or
+// that the linters would read as a pattern.
+func validateGoPackages(m *manifest.Manifest) error {
+	var errs []error
+	for _, name := range m.LayerNames() {
+		for _, pkg := range m.Layers[name].External {
+			if pkg == manifest.Any {
+				continue
+			}
+			if err := module.CheckImportPath(pkg); err != nil {
+				errs = append(errs, fmt.Errorf("layers.%s.external: %w", name, err))
+			}
+		}
+	}
+	for _, pkg := range slices.Sorted(maps.Keys(m.Confine)) {
+		if err := module.CheckImportPath(strings.TrimSuffix(pkg, manifest.Exact)); err != nil {
+			errs = append(errs, fmt.Errorf("confine: %w", err))
+		}
+	}
+	return errors.Join(errs...)
 }

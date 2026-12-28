@@ -163,9 +163,49 @@ linters:
             - '!${base-path}/internal/adapters/**'
             - '!${base-path}/cmd/**'
           deny:
+            - pkg: net/rpc$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: net/rpc/
+              desc: only allowed in internal/adapters, cmd
+        confine-5:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: net/smtp$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: net/smtp/
+              desc: only allowed in internal/adapters, cmd
+        confine-6:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
             - pkg: os/exec$
               desc: only allowed in internal/adapters, cmd
             - pkg: os/exec/
+              desc: only allowed in internal/adapters, cmd
+        confine-7:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: plugin$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: plugin/
+              desc: only allowed in internal/adapters, cmd
+        confine-8:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: syscall$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: syscall/
               desc: only allowed in internal/adapters, cmd
 
 ==> Makefile <==
@@ -829,12 +869,10 @@ guard: lint
 templates: 0.1.0
 options:
   http: nethttp
-tools:
-  go-arch-lint: v1.19.3
 
 # What each layer may import. Code outside these directories is rejected.
 # external lists third-party packages; "*" allows any. isolate keeps a layer's
-# direct subdirectories from importing each other.
+# direct subdirectories from importing each other (northstar check only).
 layers:
   domain:
     path: internal/domain
@@ -861,5 +899,9 @@ confine:
   database/sql: [internal/adapters, cmd]
   net$: [internal/adapters, cmd]
   net/http: [internal/adapters, cmd]
+  net/rpc: [internal/adapters, cmd]
+  net/smtp: [internal/adapters, cmd]
   os/exec: [internal/adapters, cmd]
+  plugin: [internal/adapters, cmd]
+  syscall: [internal/adapters, cmd]
 

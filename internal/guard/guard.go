@@ -52,16 +52,16 @@ func encode(v any) ([]byte, error) {
 }
 
 // Sync makes the generated configuration in the project rooted at dir match
-// the manifest, and returns the files it changed.
-func Sync(dir string, m *manifest.Manifest) (changed []string, err error) {
+// the manifest, and returns the files it updated and removed.
+func Sync(dir string, m *manifest.Manifest) (updated, removed []string, err error) {
 	want, err := Files(m)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	// The root keeps a symlinked .northstar from leading outside the project.
 	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
 
@@ -71,9 +71,9 @@ func Sync(dir string, m *manifest.Manifest) (changed []string, err error) {
 		if !wanted {
 			switch err := root.Remove(name); {
 			case err == nil:
-				changed = append(changed, file)
+				removed = append(removed, file)
 			case !errors.Is(err, fs.ErrNotExist):
-				return changed, err
+				return updated, removed, err
 			}
 			continue
 		}
@@ -81,12 +81,15 @@ func Sync(dir string, m *manifest.Manifest) (changed []string, err error) {
 			continue
 		}
 		if err := root.MkdirAll(Dir, 0o755); err != nil {
-			return changed, err
+			return updated, removed, err
 		}
 		if err := root.WriteFile(name, content, 0o644); err != nil {
-			return changed, err
+			return updated, removed, err
 		}
-		changed = append(changed, file)
+		updated = append(updated, file)
 	}
-	return changed, nil
+	if len(want) == 0 {
+		_ = root.Remove(Dir) // Fails, as it should, if the user keeps files there.
+	}
+	return updated, removed, nil
 }

@@ -3,9 +3,9 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -26,21 +26,22 @@ func newCheck() *cobra.Command {
 			"could not be checked.",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			root, m, err := openProject(args)
+			result, err := runCheck(cmd.Context(), args)
 			if err != nil {
+				if asJSON {
+					err = errors.Join(err, writeJSON(cmd.OutOrStdout(), checkResult{Error: err.Error(), Violations: []check.Violation{}}))
+				}
 				return err
 			}
-			violations, err := check.Run(cmd.Context(), root, m, runTool)
-			if err != nil {
-				return err
+			if asJSON {
+				err = writeJSON(cmd.OutOrStdout(), result)
+			} else {
+				err = result.print(cmd.OutOrStdout())
 			}
-			if err := reportCheck(cmd.OutOrStdout(), m, violations, asJSON); err != nil {
-				return err
+			if err == nil && !result.OK {
+				err = errViolations
 			}
-			if len(violations) > 0 {
-				return errViolations
-			}
-			return nil
+			return err
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print the result as JSON")
@@ -57,13 +58,20 @@ func newSync() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			changed, err := guard.Sync(root, m)
+			updated, removed, err := guard.Sync(root, m)
 			if err != nil {
 				return err
 			}
-			message := "Already up to date.\n"
-			if len(changed) > 0 {
-				message = "Updated " + strings.Join(changed, ", ") + "\n"
+			message := ""
+			if len(updated) > 0 {
+				message += "Updated " + strings.Join(updated, ", ") + "\n"
+			}
+			if len(removed) > 0 {
+				message += "Removed " + strings.Join(removed, ", ") + "\n" +
+					"The guard is off. Remove the lint and check targets from the Makefile and CI, they need these files.\n"
+			}
+			if message == "" {
+				message = "Already up to date.\n"
 			}
 			_, err = io.WriteString(cmd.OutOrStdout(), message)
 			return err
@@ -84,30 +92,39 @@ func openProject(args []string) (string, *manifest.Manifest, error) {
 	return root, m, err
 }
 
-func runTool(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, name, args...) // #nosec G204 -- fixed tools, with versions the manifest validates
-	cmd.Dir = dir
-	return cmd.Output()
+// checkResult is what check reports with --json.
+type checkResult struct {
+	OK           bool              `json:"ok"`
+	Directory    string            `json:"directory,omitempty"`
+	Architecture string            `json:"architecture,omitempty"`
+	Error        string            `json:"error,omitempty"`
+	Violations   []check.Violation `json:"violations"`
 }
 
-func reportCheck(w io.Writer, m *manifest.Manifest, violations []check.Violation, asJSON bool) error {
-	if asJSON {
-		if violations == nil {
-			violations = []check.Violation{} // an empty list, not null
-		}
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		return enc.Encode(struct {
-			OK         bool              `json:"ok"`
-			Violations []check.Violation `json:"violations"`
-		}{len(violations) == 0, violations})
+func runCheck(ctx context.Context, args []string) (checkResult, error) {
+	root, m, err := openProject(args)
+	if err != nil {
+		return checkResult{}, err
 	}
-	if len(violations) == 0 {
-		_, err := fmt.Fprintf(w, "OK: the %s architecture is intact.\n", m.Architecture)
+	violations, err := check.Run(ctx, root, m)
+	if err != nil {
+		return checkResult{}, err
+	}
+	if violations == nil {
+		violations = []check.Violation{} // an empty JSON list, not null
+	}
+	return checkResult{
+		OK: len(violations) == 0, Directory: root, Architecture: m.Architecture, Violations: violations,
+	}, nil
+}
+
+func (r checkResult) print(w io.Writer) error {
+	if r.OK {
+		_, err := fmt.Fprintf(w, "OK: the %s architecture of %s is intact.\n", r.Architecture, r.Directory)
 		return err
 	}
 	var out strings.Builder
-	for _, v := range violations {
+	for _, v := range r.Violations {
 		out.WriteString(v.File)
 		if v.Line > 0 {
 			fmt.Fprintf(&out, ":%d", v.Line)
@@ -115,11 +132,17 @@ func reportCheck(w io.Writer, m *manifest.Manifest, violations []check.Violation
 		fmt.Fprintf(&out, ": %s (%s)\n", v.Message, v.Rule)
 	}
 	noun := "violations"
-	if len(violations) == 1 {
+	if len(r.Violations) == 1 {
 		noun = "violation"
 	}
-	fmt.Fprintf(&out, "\n%d %s of the %s architecture. The rules are in %s.\n",
-		len(violations), noun, m.Architecture, manifest.FileName)
+	fmt.Fprintf(&out, "\n%d %s of the %s architecture in %s. The rules are in its %s.\n",
+		len(r.Violations), noun, r.Architecture, r.Directory, manifest.FileName)
 	_, err := io.WriteString(w, out.String())
 	return err
+}
+
+func writeJSON(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
 }

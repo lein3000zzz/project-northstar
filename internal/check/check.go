@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/lein3000zzz/project-northstar/internal/guard"
 	"github.com/lein3000zzz/project-northstar/internal/manifest"
@@ -35,37 +36,40 @@ type Violation struct {
 	Message string `json:"message"`
 }
 
-// Runner runs a command in dir and returns its standard output. An unsuccessful
-// exit is an *exec.ExitError.
-type Runner func(ctx context.Context, dir, name string, args ...string) ([]byte, error)
-
 // Run checks the project rooted at root. An error means the check could not be
 // completed, which says nothing about the project.
-func Run(ctx context.Context, root string, m *manifest.Manifest, run Runner) ([]Violation, error) {
+func Run(ctx context.Context, root string, m *manifest.Manifest) ([]Violation, error) {
 	if m.Guard == manifest.GuardNone {
 		return nil, fmt.Errorf("%s sets guard to none, so there is nothing to check; set it to full and run northstar sync", manifest.FileName)
 	}
-	violations, err := checkConfig(root, m)
+	// Walking a directory through a symlink finds nothing.
+	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return nil, err
 	}
-	missing, err := checkLayers(root, m)
-	if err != nil {
-		return nil, err
-	}
-	violations = append(violations, missing...)
-
 	var found []Violation
 	switch m.Language {
 	case "go":
-		found, err = checkGo(ctx, root, m, run)
+		std, err := goStandardLibrary(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		found, err = checkGo(root, m, std)
+		if err != nil {
+			return nil, err
+		}
 	default:
-		err = fmt.Errorf("this version cannot check %q projects", m.Language)
+		return nil, fmt.Errorf("this version cannot check %q projects", m.Language)
 	}
+	config, err := checkConfig(root, m)
 	if err != nil {
 		return nil, err
 	}
-	violations = append(violations, found...)
+	layers, err := checkLayers(root, m)
+	if err != nil {
+		return nil, err
+	}
+	violations := slices.Concat(config, layers, found)
 	slices.SortFunc(violations, func(a, b Violation) int {
 		return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Line, b.Line),
 			cmp.Compare(a.Rule, b.Rule), cmp.Compare(a.Message, b.Message))
@@ -105,19 +109,39 @@ func normalize(data []byte) []byte {
 	return bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 }
 
+// checkLayers reports layers that are missing or reached through a link.
 func checkLayers(root string, m *manifest.Manifest) ([]Violation, error) {
 	var violations []Violation
 	for _, name := range m.LayerNames() {
 		dir := m.Layers[name].Path
-		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(dir)))
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		problem, err := inspectDir(root, dir)
+		if err != nil {
 			return nil, err
 		}
-		if err != nil || !info.IsDir() {
+		if problem != "" {
 			violations = append(violations, Violation{
-				Rule: RuleLayout, File: dir, Message: "the directory of layer " + name + " is missing",
+				Rule: RuleLayout, File: dir, Message: "the directory of layer " + name + " " + problem,
 			})
 		}
 	}
 	return violations, nil
+}
+
+func inspectDir(root, dir string) (problem string, err error) {
+	current := root
+	for element := range strings.SplitSeq(dir, "/") {
+		current = filepath.Join(current, element)
+		info, err := os.Lstat(current)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return "is missing", nil
+		case err != nil:
+			return "", err
+		case info.Mode()&(fs.ModeSymlink|fs.ModeIrregular) != 0:
+			return "is a link, which hides its code from this check", nil
+		case !info.IsDir():
+			return "is not a directory", nil
+		}
+	}
+	return "", nil
 }
