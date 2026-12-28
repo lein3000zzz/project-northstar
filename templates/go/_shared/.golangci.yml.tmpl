@@ -1,0 +1,17 @@
+[[- if ne .Guard "none" -]]
+# General lint settings, yours to change. The architecture rules live in
+# northstar.yaml and are checked separately.
+version: "2"
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - revive
+    - unconvert
+formatters:
+  enable:
+    - gofumpt
+[[- end ]]

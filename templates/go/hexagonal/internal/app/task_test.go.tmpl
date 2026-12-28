@@ -1,0 +1,61 @@
+[[- if .Example -]]
+package app_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"[[ .Module ]]/internal/app"
+	"[[ .Module ]]/internal/domain"
+)
+
+type fakeTasks struct {
+	saved map[string]domain.Task
+	err   error
+}
+
+func (f *fakeTasks) Save(_ context.Context, task domain.Task) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.saved[task.ID] = task
+	return nil
+}
+
+func (f *fakeTasks) Find(_ context.Context, id string) (domain.Task, error) {
+	task, ok := f.saved[id]
+	if !ok {
+		return domain.Task{}, domain.ErrTaskNotFound
+	}
+	return task, nil
+}
+
+func TestCreateThenGet(t *testing.T) {
+	service := app.NewTaskService(&fakeTasks{saved: map[string]domain.Task{}})
+
+	created, err := service.Create(t.Context(), "Write docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := service.Get(t.Context(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != created {
+		t.Errorf("got %+v, want %+v", got, created)
+	}
+}
+
+func TestCreateErrors(t *testing.T) {
+	broken := errors.New("disk full")
+	service := app.NewTaskService(&fakeTasks{err: broken})
+
+	if _, err := service.Create(t.Context(), ""); !errors.Is(err, domain.ErrTaskTitleEmpty) {
+		t.Errorf("empty title: err = %v, want %v", err, domain.ErrTaskTitleEmpty)
+	}
+	if _, err := service.Create(t.Context(), "Write docs"); !errors.Is(err, broken) {
+		t.Errorf("failed save: err = %v, want %v", err, broken)
+	}
+}
+[[ end ]]

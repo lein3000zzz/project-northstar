@@ -1,0 +1,103 @@
+[[- if eq .Options.http "fasthttp" -]]
+package http
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"runtime/debug"
+	"time"
+
+	"github.com/fasthttp/router"
+	"github.com/valyala/fasthttp"
+[[- if .Example ]]
+
+	"[[ .Module ]]/internal/ports"
+[[- end ]]
+)
+
+const (
+	requestTimeout  = 10 * time.Second
+	idleTimeout     = time.Minute
+	shutdownTimeout = 10 * time.Second
+	maxBodyBytes    = 1 << 20
+)
+
+// Server is the HTTP server.
+type Server struct {
+	server *fasthttp.Server
+}
+
+// NewServer returns a server with every route registered.
+func NewServer([[ if .Example ]]tasks ports.TaskService[[ end ]]) *Server {
+	r := router.New()
+	r.PanicHandler = handlePanic
+	r.GET("/healthz", func(ctx *fasthttp.RequestCtx) {
+		ctx.SetStatusCode(fasthttp.StatusNoContent)
+	})
+[[- if .Example ]]
+	registerTasks(r, tasks)
+[[- end ]]
+	return &Server{server: &fasthttp.Server{
+		Handler:               r.Handler,
+		ErrorHandler:          handleProtocolError,
+		ReadTimeout:           requestTimeout,
+		WriteTimeout:          requestTimeout,
+		IdleTimeout:           idleTimeout,
+		MaxRequestBodySize:    maxBodyBytes,
+		NoDefaultServerHeader: true,
+	}}
+}
+
+// Run serves on addr until ctx is cancelled, then lets open requests finish.
+func (s *Server) Run(ctx context.Context, addr string) error {
+	failed := make(chan error, 1)
+	go func() { failed <- s.server.ListenAndServe(addr) }()
+
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer cancel()
+	return s.server.ShutdownWithContext(ctx)
+}
+
+type errorResponse struct {
+	Error string `json:"error"`
+}
+
+// handlePanic keeps one failing request from stopping the whole service, which
+// is what fasthttp does by default.
+func handlePanic(rc *fasthttp.RequestCtx, cause any) {
+	slog.Error("request panicked", "method", string(rc.Method()), "path", string(rc.Path()),
+		"cause", cause, "stack", string(debug.Stack()))
+	rc.ResetBody()
+	writeJSON(rc, fasthttp.StatusInternalServerError, errorResponse{Error: "internal error"})
+}
+
+// handleProtocolError answers requests that fail before reaching a route.
+func handleProtocolError(rc *fasthttp.RequestCtx, err error) {
+	status := fasthttp.StatusBadRequest
+	message := "request could not be read"
+	if _, ok := errors.AsType[*fasthttp.ErrSmallBuffer](err); ok {
+		status, message = fasthttp.StatusRequestHeaderFieldsTooLarge, "headers are too large"
+	} else if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+		status, message = fasthttp.StatusRequestTimeout, "request timed out"
+	} else if errors.Is(err, fasthttp.ErrBodyTooLarge) {
+		status, message = fasthttp.StatusRequestEntityTooLarge, "body is too large"
+	}
+	writeJSON(rc, status, errorResponse{Error: message})
+}
+
+func writeJSON(rc *fasthttp.RequestCtx, status int, body any) {
+	rc.SetStatusCode(status)
+	rc.SetContentType("application/json")
+	if err := json.NewEncoder(rc).Encode(body); err != nil {
+		slog.Error("write response", "error", err)
+	}
+}
+[[ end ]]

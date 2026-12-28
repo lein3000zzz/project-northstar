@@ -1,0 +1,36 @@
+.DEFAULT_GOAL := build
+[[- if ne .Guard "none" ]]
+
+GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+GO_ARCH_LINT ?= go run github.com/fe3dback/go-arch-lint@v1.19.3
+[[- end ]]
+[[- if eq .Guard "full" ]]
+NORTHSTAR ?= go run github.com/lein3000zzz/project-northstar/cmd/northstar@[[ .Northstar ]]
+[[- end ]]
+
+.PHONY: build run test
+[[- if ne .Guard "none" ]] lint[[ end ]]
+[[- if eq .Guard "full" ]] check[[ end ]]
+
+build:
+	go build -trimpath -o bin/[[ .Name ]] ./cmd/[[ .Name ]]
+
+run:
+	go run ./cmd/[[ .Name ]]
+
+test:
+	go test -race ./...
+[[- if ne .Guard "none" ]]
+
+# Code style, then the architecture rules.
+lint:
+	$(GOLANGCI_LINT) run
+	$(GOLANGCI_LINT) run -c .northstar/golangci.yml
+	$(GO_ARCH_LINT) check --arch-file .northstar/go-arch-lint.yml
+[[- end ]]
+[[- if eq .Guard "full" ]]
+
+# The architecture rules, plus proof that nobody loosened them.
+check:
+	$(NORTHSTAR) check
+[[- end ]]

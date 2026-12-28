@@ -1,0 +1,12 @@
+schema: 1
+version: 0.1.0
+languages:
+  go:
+    title: Go
+    architectures:
+      hexagonal: Domain in the middle, ports around it, adapters outside
+    options:
+      http:
+        title: HTTP library
+        default: fasthttp
+        values: [fasthttp, nethttp]

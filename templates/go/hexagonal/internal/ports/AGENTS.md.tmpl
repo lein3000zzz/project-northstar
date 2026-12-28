@@ -1,0 +1,7 @@
+# Ports
+
+Interfaces between the core and the outside. No implementations.
+
+- Speak in domain types. HTTP, SQL, and vendor types never appear here.
+- Take a `context.Context` first in anything that may block.
+- Keep interfaces as small as their callers need.
