@@ -1,0 +1,23 @@
+[[- if .Example -]]
+package ports
+
+import (
+	"context"
+
+	"[[ .Module ]]/internal/domain"
+)
+
+// TaskService is what the application offers to the outside.
+type TaskService interface {
+	Create(ctx context.Context, title string) (domain.Task, error)
+	// Get returns domain.ErrTaskNotFound if there is no such task.
+	Get(ctx context.Context, id string) (domain.Task, error)
+}
+
+// TaskRepository is what the application needs from storage.
+type TaskRepository interface {
+	Save(ctx context.Context, task domain.Task) error
+	// Find returns domain.ErrTaskNotFound if there is no such task.
+	Find(ctx context.Context, id string) (domain.Task, error)
+}
+[[ end ]]

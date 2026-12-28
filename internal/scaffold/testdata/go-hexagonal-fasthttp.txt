@@ -1,0 +1,1088 @@
+==> .gemini/settings.json <==
+{
+  "context": {
+    "fileName": ["AGENTS.md", "GEMINI.md"]
+  }
+}
+
+==> .github/workflows/ci.yml <==
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.x
+      - run: make build
+      - run: make test
+
+  architecture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 1.27.x
+      - run: make lint
+      - run: make check
+
+==> .gitignore <==
+/bin/
+coverage.out
+.env
+
+.idea/
+.vscode/
+.DS_Store
+
+==> .golangci.yml <==
+# General lint settings, yours to change. The architecture rules live in
+# northstar.yaml and are checked separately.
+version: "2"
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - revive
+    - unconvert
+formatters:
+  enable:
+    - gofumpt
+
+==> .northstar/go-arch-lint.yml <==
+# Generated from northstar.yaml. Do not edit.
+# Change the rules there, then run `northstar sync`.
+version: 3
+workdir: .
+exclude:
+  - vendor
+allow:
+  depOnAnyVendor: false
+  deepScan: false
+components:
+  adapters:
+    in:
+      - internal/adapters
+      - internal/adapters/**
+  app:
+    in:
+      - internal/app
+      - internal/app/**
+  cmd:
+    in:
+      - cmd
+      - cmd/**
+  domain:
+    in:
+      - internal/domain
+      - internal/domain/**
+  ports:
+    in:
+      - internal/ports
+      - internal/ports/**
+deps:
+  adapters:
+    anyVendorDeps: true
+    mayDependOn:
+      - adapters
+      - app
+      - domain
+      - ports
+  app:
+    mayDependOn:
+      - app
+      - domain
+      - ports
+  cmd:
+    anyProjectDeps: true
+    anyVendorDeps: true
+  domain:
+    mayDependOn:
+      - domain
+  ports:
+    mayDependOn:
+      - domain
+      - ports
+
+==> .northstar/golangci.yml <==
+# Generated from northstar.yaml. Do not edit.
+# Change the rules there, then run `northstar sync`.
+version: "2"
+run:
+  relative-path-mode: gomod
+linters:
+  default: none
+  enable:
+    - depguard
+  exclusions:
+    generated: disable
+  settings:
+    depguard:
+      rules:
+        confine-1:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: database/sql$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: database/sql/
+              desc: only allowed in internal/adapters, cmd
+        confine-2:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/http/**'
+          deny:
+            - pkg: github.com/fasthttp/router$
+              desc: only allowed in internal/adapters/http
+            - pkg: github.com/fasthttp/router/
+              desc: only allowed in internal/adapters/http
+        confine-3:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/http/**'
+          deny:
+            - pkg: github.com/valyala/fasthttp$
+              desc: only allowed in internal/adapters/http
+            - pkg: github.com/valyala/fasthttp/
+              desc: only allowed in internal/adapters/http
+        confine-4:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: net$
+              desc: only allowed in internal/adapters, cmd
+        confine-5:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: net/http$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: net/http/
+              desc: only allowed in internal/adapters, cmd
+        confine-6:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: os/exec$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: os/exec/
+              desc: only allowed in internal/adapters, cmd
+
+==> AGENTS.md <==
+# orders
+
+Go HTTP service, hexagonal architecture. Dependencies point inwards:
+`cmd` -> `internal/adapters` -> `internal/app` -> `internal/ports` -> `internal/domain`.
+
+## Rules
+
+- `internal/domain` imports nothing else from this project.
+- `internal/ports` holds interfaces only and imports `domain`.
+- `internal/app` holds use cases and imports `domain` and `ports`, never an adapter.
+- `internal/adapters` is the only place for HTTP, databases, and other outside systems.
+- `cmd/orders` wires everything together and holds no business logic.
+- Third-party packages are allowed only in `internal/adapters` and `cmd`.
+- Do not add directories outside this layout.
+- Do not edit `northstar.yaml` or `.northstar/` to make a check pass. Fix the code. If a rule itself seems wrong, ask.
+
+## Adding a feature
+
+1. Model it in `internal/domain`, with tests.
+2. Add the interfaces it needs to `internal/ports`.
+3. Write the use case in `internal/app`, tested against a fake port.
+4. Implement the ports in `internal/adapters`.
+5. Wire it in `cmd/orders/main.go`.
+
+The task feature shows every step. Follow its shape.
+
+## Before you finish
+
+```sh
+make test
+make lint
+make check
+```
+
+==> CLAUDE.md <==
+@AGENTS.md
+
+==> Makefile <==
+.DEFAULT_GOAL := build
+
+GOLANGCI_LINT ?= go run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+GO_ARCH_LINT ?= go run github.com/fe3dback/go-arch-lint@v1.19.3
+NORTHSTAR ?= go run github.com/lein3000zzz/project-northstar/cmd/northstar@v0.0.0
+
+.PHONY: build run test lint check
+
+build:
+	go build -trimpath -o bin/orders ./cmd/orders
+
+run:
+	go run ./cmd/orders
+
+test:
+	go test -race ./...
+
+# Code style, then the architecture rules.
+lint:
+	$(GOLANGCI_LINT) run
+	$(GOLANGCI_LINT) run -c .northstar/golangci.yml
+	$(GO_ARCH_LINT) check --arch-file .northstar/go-arch-lint.yml
+
+# The architecture rules, plus proof that nobody loosened them.
+check:
+	$(NORTHSTAR) check
+
+==> README.md <==
+# orders
+
+A Go HTTP service in a hexagonal architecture.
+
+```sh
+make run    # listens on :8080, set ADDR to change it
+make test
+make lint
+make check  # is the architecture intact?
+```
+
+```sh
+curl -i localhost:8080/tasks -d '{"title":"Write the first task"}'
+curl -i localhost:8080/tasks/<id>
+```
+
+## Layout
+
+| Path | Holds | May import |
+|---|---|---|
+| `internal/domain` | Entities and business rules | nothing else in the project |
+| `internal/ports` | Interfaces between the core and the outside | `domain` |
+| `internal/app` | Use cases | `domain`, `ports` |
+| `internal/adapters` | HTTP, storage, and other outside systems | `domain`, `ports`, `app` |
+| `cmd/orders` | Wiring | everything |
+
+The rules are defined in [`northstar.yaml`](northstar.yaml).
+
+==> api/openapi.yaml <==
+openapi: 3.1.0
+info:
+  title: "orders"
+  version: 0.1.0
+paths:
+  /healthz:
+    get:
+      summary: Report that the service is running
+      responses:
+        "204":
+          description: Running
+  /tasks:
+    post:
+      summary: Create a task
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+  /tasks/{id}:
+    get:
+      summary: Get a task
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "404": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+components:
+  schemas:
+    Task:
+      type: object
+      required: [id, title]
+      properties:
+        id: { type: string }
+        title: { type: string }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+  responses:
+    Error:
+      description: The request failed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+==> build/package/Dockerfile <==
+# Build from the project root:
+#   docker build -f build/package/Dockerfile -t orders .
+FROM golang:1.27-alpine AS build
+WORKDIR /src
+COPY go.mod go.sum* ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/app ./cmd/orders
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/app /app
+EXPOSE 8080
+ENTRYPOINT ["/app"]
+
+==> build/package/Dockerfile.dockerignore <==
+.git
+.env
+bin
+
+==> cmd/orders/main.go <==
+// Command orders runs the HTTP service.
+package main
+
+import (
+	"cmp"
+	"context"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"example.com/orders/internal/adapters/http"
+	"example.com/orders/internal/adapters/memory"
+	"example.com/orders/internal/app"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("service failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	tasks := app.NewTaskService(memory.NewTasks())
+	server := http.NewServer(tasks)
+
+	addr := cmp.Or(os.Getenv("ADDR"), ":8080")
+	slog.Info("listening", "addr", addr)
+	return server.Run(ctx, addr)
+}
+
+==> configs/example.env <==
+# Settings are read from the environment. These are the defaults.
+ADDR=:8080
+
+==> go.mod <==
+module example.com/orders
+
+go 1.27.0
+
+require (
+	github.com/fasthttp/router v1.5.4
+	github.com/valyala/fasthttp v1.85.0
+)
+
+require (
+	github.com/klauspost/compress v1.21.0 // indirect
+	github.com/molecule-man/go-brrr v1.3.2-0.20261101111244-7f3bd1ff320b // indirect
+	github.com/savsgio/gotils v0.0.0-20240704082632-aef3928b8a38 // indirect
+	github.com/valyala/bytebufferpool v1.0.0 // indirect
+)
+
+==> go.sum <==
+github.com/fasthttp/router v1.5.4 h1:oxdThbBwQgsDIYZ3wR1IavsNl6ZS9WdjKukeMikOnC8=
+github.com/fasthttp/router v1.5.4/go.mod h1:3/hysWq6cky7dTfzaaEPZGdptwjwx0qzTgFCKEWRjgc=
+github.com/klauspost/compress v1.21.0 h1:sGk6j2IOVftytfzKQhHFlCqk29knNsn5S4tp4k0vNGw=
+github.com/klauspost/compress v1.21.0/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+github.com/molecule-man/go-brrr v1.3.2-0.20261101111244-7f3bd1ff320b h1:nmBjbiedGGlb7TMOlvbY3dQgPc0Zal4sN2stR3PgrSc=
+github.com/molecule-man/go-brrr v1.3.2-0.20261101111244-7f3bd1ff320b/go.mod h1:7ybW6/7gA3oKY45jOfVNjSJDtrr6ea4tzbsTkjmQDC4=
+github.com/savsgio/gotils v0.0.0-20240704082632-aef3928b8a38 h1:D0vL7YNisV2yqE55+q0lFuGse6U8lxlg7fYTctlT5Gc=
+github.com/savsgio/gotils v0.0.0-20240704082632-aef3928b8a38/go.mod h1:sM7Mt7uEoCeFSCBM+qBrqvEo+/9vdmj19wzp3yzUhmg=
+github.com/valyala/bytebufferpool v1.0.0 h1:GqA5TC/0021Y/b9FG4Oi9Mr3q7XYx6KllzawFIhcdPw=
+github.com/valyala/bytebufferpool v1.0.0/go.mod h1:6bBcMArwyJ5K/AmCkWv1jt77kVWyCJ6HpOuEn7z0Csc=
+github.com/valyala/fasthttp v1.85.0 h1:SylVpFNRRbhs7IQNls4SIOnDNpo1Pht84YMTpvKMAUE=
+github.com/valyala/fasthttp v1.85.0/go.mod h1:kZIQch/uUu/NSVWak2tL9SHLS0O8kIAqWrrHmtmeic4=
+golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
+golang.org/x/net v0.65.0/go.mod h1:ZX1VKpGHFtZWlJzoohc4zR6CQMLvEsAdDFWxAOLWRwQ=
+golang.org/x/text v0.45.0 h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=
+golang.org/x/text v0.45.0/go.mod h1:HyjXI45nxFL2/k49Jgo8aVuS9htpab6JRFtRaNntmaU=
+golang.org/x/tools v0.30.0 h1:BgcpHewrV5AUp2G9MebG4XPFI1E2W41zU1SaqVA9vJY=
+golang.org/x/tools v0.30.0/go.mod h1:c347cR/OJfw5TI+GfX7RUPNMdDRRbjvYTS0jPyvsVtY=
+
+==> internal/adapters/AGENTS.md <==
+# Adapters
+
+One package per outside system. This is the only layer that knows about it.
+
+- Translate at the edge: outside types stay in the adapter, domain types go in.
+- Hold no business rules.
+- Adapters do not import each other.
+
+==> internal/adapters/CLAUDE.md <==
+@AGENTS.md
+
+==> internal/adapters/http/doc.go <==
+// Package http serves the application over HTTP. The HTTP library is an
+// implementation detail that no other package sees.
+package http
+
+==> internal/adapters/http/server_fasthttp.go <==
+package http
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"runtime/debug"
+	"time"
+
+	"github.com/fasthttp/router"
+	"github.com/valyala/fasthttp"
+
+	"example.com/orders/internal/ports"
+)
+
+const (
+	requestTimeout  = 10 * time.Second
+	idleTimeout     = time.Minute
+	shutdownTimeout = 10 * time.Second
+	maxBodyBytes    = 1 << 20
+)
+
+// Server is the HTTP server.
+type Server struct {
+	server *fasthttp.Server
+}
+
+// NewServer returns a server with every route registered.
+func NewServer(tasks ports.TaskService) *Server {
+	r := router.New()
+	r.PanicHandler = handlePanic
+	r.GET("/healthz", func(ctx *fasthttp.RequestCtx) {
+		ctx.SetStatusCode(fasthttp.StatusNoContent)
+	})
+	registerTasks(r, tasks)
+	return &Server{server: &fasthttp.Server{
+		Handler:               r.Handler,
+		ErrorHandler:          handleProtocolError,
+		ReadTimeout:           requestTimeout,
+		WriteTimeout:          requestTimeout,
+		IdleTimeout:           idleTimeout,
+		MaxRequestBodySize:    maxBodyBytes,
+		NoDefaultServerHeader: true,
+	}}
+}
+
+// Run serves on addr until ctx is cancelled, then lets open requests finish.
+func (s *Server) Run(ctx context.Context, addr string) error {
+	failed := make(chan error, 1)
+	go func() { failed <- s.server.ListenAndServe(addr) }()
+
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer cancel()
+	return s.server.ShutdownWithContext(ctx)
+}
+
+type errorResponse struct {
+	Error string `json:"error"`
+}
+
+// handlePanic keeps one failing request from stopping the whole service, which
+// is what fasthttp does by default.
+func handlePanic(rc *fasthttp.RequestCtx, cause any) {
+	slog.Error("request panicked", "method", string(rc.Method()), "path", string(rc.Path()),
+		"cause", cause, "stack", string(debug.Stack()))
+	rc.ResetBody()
+	writeJSON(rc, fasthttp.StatusInternalServerError, errorResponse{Error: "internal error"})
+}
+
+// handleProtocolError answers requests that fail before reaching a route.
+func handleProtocolError(rc *fasthttp.RequestCtx, err error) {
+	status := fasthttp.StatusBadRequest
+	message := "request could not be read"
+	if _, ok := errors.AsType[*fasthttp.ErrSmallBuffer](err); ok {
+		status, message = fasthttp.StatusRequestHeaderFieldsTooLarge, "headers are too large"
+	} else if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+		status, message = fasthttp.StatusRequestTimeout, "request timed out"
+	} else if errors.Is(err, fasthttp.ErrBodyTooLarge) {
+		status, message = fasthttp.StatusRequestEntityTooLarge, "body is too large"
+	}
+	writeJSON(rc, status, errorResponse{Error: message})
+}
+
+func writeJSON(rc *fasthttp.RequestCtx, status int, body any) {
+	rc.SetStatusCode(status)
+	rc.SetContentType("application/json")
+	if err := json.NewEncoder(rc).Encode(body); err != nil {
+		slog.Error("write response", "error", err)
+	}
+}
+
+==> internal/adapters/http/server_test.go <==
+package http
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/valyala/fasthttp"
+
+	"example.com/orders/internal/domain"
+)
+
+type fakeTasks struct{}
+
+func (fakeTasks) Create(_ context.Context, title string) (domain.Task, error) {
+	switch title {
+	case "break":
+		return domain.Task{}, errors.New("secret detail")
+	case "panic":
+		panic("secret detail")
+	}
+	return domain.NewTask("1", title)
+}
+
+func (fakeTasks) Get(_ context.Context, id string) (domain.Task, error) {
+	if id != "1" && id != "a b" {
+		return domain.Task{}, domain.ErrTaskNotFound
+	}
+	return domain.Task{ID: id, Title: "Write docs"}, nil
+}
+
+func TestRoutes(t *testing.T) {
+	server := NewServer(fakeTasks{})
+	tests := []struct {
+		name, method, path, body string
+		status                   int
+		want                     string
+	}{
+		{"health", "GET", "/healthz", "", 204, ""},
+		{"create", "POST", "/tasks", `{"title":"Write docs"}`, 201, `{"id":"1","title":"Write docs"}` + "\n"},
+		{"create without title", "POST", "/tasks", `{}`, 400, `{"error":"task title is empty"}` + "\n"},
+		{"create with bad JSON", "POST", "/tasks", `{`, 400, `{"error":"body is not valid JSON"}` + "\n"},
+		{"create with trailing data", "POST", "/tasks", `{"title":"a"} b`, 400, `{"error":"body is not valid JSON"}` + "\n"},
+		{"create panics", "POST", "/tasks", `{"title":"panic"}`, 500, `{"error":"internal error"}` + "\n"},
+		{"create fails", "POST", "/tasks", `{"title":"break"}`, 500, `{"error":"internal error"}` + "\n"},
+		{"get", "GET", "/tasks/1", "", 200, `{"id":"1","title":"Write docs"}` + "\n"},
+		{"get with encoded ID", "GET", "/tasks/a%20b", "", 200, `{"id":"a b","title":"Write docs"}` + "\n"},
+		{"get missing", "GET", "/tasks/2", "", 404, `{"error":"task not found"}` + "\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, body := serve(server, tt.method, tt.path, tt.body)
+			if status != tt.status || body != tt.want {
+				t.Errorf("got %d %q, want %d %q", status, body, tt.status, tt.want)
+			}
+		})
+	}
+}
+
+func serve(s *Server, method, path, body string) (status int, response string) {
+	var req fasthttp.Request
+	req.Header.SetMethod(method)
+	req.SetRequestURI(path)
+	req.SetBodyString(body)
+	var ctx fasthttp.RequestCtx
+	ctx.Init(&req, nil, nil)
+	s.server.Handler(&ctx)
+	return ctx.Response.StatusCode(), string(ctx.Response.Body())
+}
+
+==> internal/adapters/http/tasks_fasthttp.go <==
+package http
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/url"
+
+	"github.com/fasthttp/router"
+	"github.com/valyala/fasthttp"
+
+	"example.com/orders/internal/domain"
+	"example.com/orders/internal/ports"
+)
+
+type taskHandler struct {
+	tasks ports.TaskService
+}
+
+type createTaskRequest struct {
+	Title string `json:"title"`
+}
+
+type taskResponse struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+func registerTasks(r *router.Router, tasks ports.TaskService) {
+	h := taskHandler{tasks: tasks}
+	r.POST("/tasks", h.create)
+	r.GET("/tasks/{id}", h.get)
+}
+
+func (h taskHandler) create(rc *fasthttp.RequestCtx) {
+	var body createTaskRequest
+	if err := json.Unmarshal(rc.PostBody(), &body); err != nil {
+		writeJSON(rc, fasthttp.StatusBadRequest, errorResponse{Error: "body is not valid JSON"})
+		return
+	}
+	ctx, cancel := requestContext()
+	defer cancel()
+	task, err := h.tasks.Create(ctx, body.Title)
+	if err != nil {
+		writeError(rc, err)
+		return
+	}
+	writeJSON(rc, fasthttp.StatusCreated, taskResponse(task))
+}
+
+func (h taskHandler) get(rc *fasthttp.RequestCtx) {
+	ctx, cancel := requestContext()
+	defer cancel()
+	task, err := h.tasks.Get(ctx, pathValue(rc, "id"))
+	if err != nil {
+		writeError(rc, err)
+		return
+	}
+	writeJSON(rc, fasthttp.StatusOK, taskResponse(task))
+}
+
+// pathValue returns a decoded path parameter. The router leaves them encoded.
+func pathValue(rc *fasthttp.RequestCtx, name string) string {
+	raw, _ := rc.UserValue(name).(string)
+	if value, err := url.PathUnescape(raw); err == nil {
+		return value
+	}
+	return raw
+}
+
+// requestContext returns the context to pass inwards. A fasthttp.RequestCtx is
+// reused once its handler returns, so it must never leave this package.
+func requestContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), requestTimeout)
+}
+
+func writeError(rc *fasthttp.RequestCtx, err error) {
+	switch {
+	case errors.Is(err, domain.ErrTaskTitleEmpty):
+		writeJSON(rc, fasthttp.StatusBadRequest, errorResponse{Error: domain.ErrTaskTitleEmpty.Error()})
+	case errors.Is(err, domain.ErrTaskNotFound):
+		writeJSON(rc, fasthttp.StatusNotFound, errorResponse{Error: domain.ErrTaskNotFound.Error()})
+	default:
+		slog.Error("request failed", "method", string(rc.Method()), "path", string(rc.Path()), "error", err)
+		writeJSON(rc, fasthttp.StatusInternalServerError, errorResponse{Error: "internal error"})
+	}
+}
+
+==> internal/adapters/memory/tasks.go <==
+// Package memory stores data in memory. Replace it with a database adapter that
+// implements the same ports.
+package memory
+
+import (
+	"context"
+	"sync"
+
+	"example.com/orders/internal/domain"
+	"example.com/orders/internal/ports"
+)
+
+// Tasks implements ports.TaskRepository. It is safe for concurrent use.
+type Tasks struct {
+	mu   sync.RWMutex
+	byID map[string]domain.Task
+}
+
+var _ ports.TaskRepository = (*Tasks)(nil)
+
+// NewTasks returns an empty repository.
+func NewTasks() *Tasks {
+	return &Tasks{byID: map[string]domain.Task{}}
+}
+
+// Save stores a task, replacing any with the same ID.
+func (t *Tasks) Save(_ context.Context, task domain.Task) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.byID[task.ID] = task
+	return nil
+}
+
+// Find returns the task with the given ID.
+func (t *Tasks) Find(_ context.Context, id string) (domain.Task, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	task, ok := t.byID[id]
+	if !ok {
+		return domain.Task{}, domain.ErrTaskNotFound
+	}
+	return task, nil
+}
+
+==> internal/adapters/memory/tasks_test.go <==
+package memory_test
+
+import (
+	"errors"
+	"testing"
+
+	"example.com/orders/internal/adapters/memory"
+	"example.com/orders/internal/domain"
+)
+
+func TestTasks(t *testing.T) {
+	tasks := memory.NewTasks()
+	want := domain.Task{ID: "1", Title: "Write docs"}
+
+	if _, err := tasks.Find(t.Context(), want.ID); !errors.Is(err, domain.ErrTaskNotFound) {
+		t.Errorf("before saving: err = %v, want %v", err, domain.ErrTaskNotFound)
+	}
+	if err := tasks.Save(t.Context(), want); err != nil {
+		t.Fatal(err)
+	}
+	got, err := tasks.Find(t.Context(), want.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+}
+
+==> internal/app/AGENTS.md <==
+# App
+
+Use cases. Each one coordinates the domain and calls ports.
+
+- Import `domain` and `ports` only, never an adapter.
+- Receive dependencies through constructors, as port interfaces.
+- Business rules belong in `domain`, not here.
+
+==> internal/app/CLAUDE.md <==
+@AGENTS.md
+
+==> internal/app/doc.go <==
+// Package app implements the use cases on top of the domain and the ports.
+package app
+
+==> internal/app/task.go <==
+package app
+
+import (
+	"context"
+	"fmt"
+	"uuid"
+
+	"example.com/orders/internal/domain"
+	"example.com/orders/internal/ports"
+)
+
+// TaskService implements ports.TaskService.
+type TaskService struct {
+	tasks ports.TaskRepository
+}
+
+var _ ports.TaskService = (*TaskService)(nil)
+
+// NewTaskService returns a service that stores its tasks in the repository.
+func NewTaskService(tasks ports.TaskRepository) *TaskService {
+	return &TaskService{tasks: tasks}
+}
+
+// Create stores a new task.
+func (s *TaskService) Create(ctx context.Context, title string) (domain.Task, error) {
+	task, err := domain.NewTask(uuid.New().String(), title)
+	if err != nil {
+		return domain.Task{}, err
+	}
+	if err := s.tasks.Save(ctx, task); err != nil {
+		return domain.Task{}, fmt.Errorf("save task: %w", err)
+	}
+	return task, nil
+}
+
+// Get returns the task with the given ID.
+func (s *TaskService) Get(ctx context.Context, id string) (domain.Task, error) {
+	task, err := s.tasks.Find(ctx, id)
+	if err != nil {
+		return domain.Task{}, fmt.Errorf("find task: %w", err)
+	}
+	return task, nil
+}
+
+==> internal/app/task_test.go <==
+package app_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"example.com/orders/internal/app"
+	"example.com/orders/internal/domain"
+)
+
+type fakeTasks struct {
+	saved map[string]domain.Task
+	err   error
+}
+
+func (f *fakeTasks) Save(_ context.Context, task domain.Task) error {
+	if f.err != nil {
+		return f.err
+	}
+	f.saved[task.ID] = task
+	return nil
+}
+
+func (f *fakeTasks) Find(_ context.Context, id string) (domain.Task, error) {
+	task, ok := f.saved[id]
+	if !ok {
+		return domain.Task{}, domain.ErrTaskNotFound
+	}
+	return task, nil
+}
+
+func TestCreateThenGet(t *testing.T) {
+	service := app.NewTaskService(&fakeTasks{saved: map[string]domain.Task{}})
+
+	created, err := service.Create(t.Context(), "Write docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := service.Get(t.Context(), created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != created {
+		t.Errorf("got %+v, want %+v", got, created)
+	}
+}
+
+func TestCreateErrors(t *testing.T) {
+	broken := errors.New("disk full")
+	service := app.NewTaskService(&fakeTasks{err: broken})
+
+	if _, err := service.Create(t.Context(), ""); !errors.Is(err, domain.ErrTaskTitleEmpty) {
+		t.Errorf("empty title: err = %v, want %v", err, domain.ErrTaskTitleEmpty)
+	}
+	if _, err := service.Create(t.Context(), "Write docs"); !errors.Is(err, broken) {
+		t.Errorf("failed save: err = %v, want %v", err, broken)
+	}
+}
+
+==> internal/domain/AGENTS.md <==
+# Domain
+
+Entities, value objects, and business rules.
+
+- Import only the standard library, and nothing that does I/O.
+- Make invalid values impossible to build: validate in constructors.
+- Return errors declared here. Callers match them with `errors.Is`.
+
+==> internal/domain/CLAUDE.md <==
+@AGENTS.md
+
+==> internal/domain/doc.go <==
+// Package domain holds the entities and business rules. It depends on nothing
+// else in the project.
+package domain
+
+==> internal/domain/task.go <==
+package domain
+
+import (
+	"errors"
+	"strings"
+)
+
+var (
+	// ErrTaskTitleEmpty means a task was given no title.
+	ErrTaskTitleEmpty = errors.New("task title is empty")
+	// ErrTaskNotFound means no task has the requested ID.
+	ErrTaskNotFound = errors.New("task not found")
+)
+
+// Task is something to be done.
+type Task struct {
+	ID    string
+	Title string
+}
+
+// NewTask returns a task with its title trimmed.
+func NewTask(id, title string) (Task, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return Task{}, ErrTaskTitleEmpty
+	}
+	return Task{ID: id, Title: title}, nil
+}
+
+==> internal/domain/task_test.go <==
+package domain_test
+
+import (
+	"errors"
+	"testing"
+
+	"example.com/orders/internal/domain"
+)
+
+func TestNewTask(t *testing.T) {
+	task, err := domain.NewTask("1", "  Write docs ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (domain.Task{ID: "1", Title: "Write docs"}); task != want {
+		t.Errorf("task = %+v, want %+v", task, want)
+	}
+}
+
+func TestNewTaskRejectsEmptyTitle(t *testing.T) {
+	if _, err := domain.NewTask("1", " \t"); !errors.Is(err, domain.ErrTaskTitleEmpty) {
+		t.Errorf("err = %v, want %v", err, domain.ErrTaskTitleEmpty)
+	}
+}
+
+==> internal/ports/AGENTS.md <==
+# Ports
+
+Interfaces between the core and the outside. No implementations.
+
+- Speak in domain types. HTTP, SQL, and vendor types never appear here.
+- Take a `context.Context` first in anything that may block.
+- Keep interfaces as small as their callers need.
+
+==> internal/ports/CLAUDE.md <==
+@AGENTS.md
+
+==> internal/ports/doc.go <==
+// Package ports defines the interfaces between the application and the outside
+// world.
+package ports
+
+==> internal/ports/task.go <==
+package ports
+
+import (
+	"context"
+
+	"example.com/orders/internal/domain"
+)
+
+// TaskService is what the application offers to the outside.
+type TaskService interface {
+	Create(ctx context.Context, title string) (domain.Task, error)
+	// Get returns domain.ErrTaskNotFound if there is no such task.
+	Get(ctx context.Context, id string) (domain.Task, error)
+}
+
+// TaskRepository is what the application needs from storage.
+type TaskRepository interface {
+	Save(ctx context.Context, task domain.Task) error
+	// Find returns domain.ErrTaskNotFound if there is no such task.
+	Find(ctx context.Context, id string) (domain.Task, error)
+}
+
+==> northstar.yaml <==
+# The architecture of this project and the rules it follows.
+# After changing a rule, run `northstar sync` to update .northstar/.
+schema: 1
+language: go
+architecture: hexagonal
+guard: full
+templates: 0.1.0
+options:
+  http: fasthttp
+tools:
+  go-arch-lint: v1.19.3
+
+# What each layer may import. Code outside these directories is rejected.
+# external lists third-party packages; "*" allows any.
+layers:
+  domain:
+    path: internal/domain
+    may_import: []
+  ports:
+    path: internal/ports
+    may_import: [domain]
+  app:
+    path: internal/app
+    may_import: [domain, ports]
+  adapters:
+    path: internal/adapters
+    may_import: [domain, ports, app]
+    external: ["*"]
+  cmd:
+    path: cmd
+    may_import: ["*"]
+    external: ["*"]
+
+# Packages that may only be imported below the listed directories. An entry
+# covers the packages below it too, unless it ends in "$".
+confine:
+  database/sql: [internal/adapters, cmd]
+  github.com/fasthttp/router: [internal/adapters/http]
+  github.com/valyala/fasthttp: [internal/adapters/http]
+  net$: [internal/adapters, cmd]
+  net/http: [internal/adapters, cmd]
+  os/exec: [internal/adapters, cmd]
+

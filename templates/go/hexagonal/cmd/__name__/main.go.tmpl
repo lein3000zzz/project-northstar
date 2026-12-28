@@ -1,0 +1,39 @@
+// Command [[ .Name ]] runs the HTTP service.
+package main
+
+import (
+	"cmp"
+	"context"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"[[ .Module ]]/internal/adapters/http"
+[[- if .Example ]]
+	"[[ .Module ]]/internal/adapters/memory"
+	"[[ .Module ]]/internal/app"
+[[- end ]]
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("service failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+[[ if .Example ]]
+	tasks := app.NewTaskService(memory.NewTasks())
+	server := http.NewServer(tasks)
+[[- else ]]
+	server := http.NewServer()
+[[- end ]]
+
+	addr := cmp.Or(os.Getenv("ADDR"), ":8080")
+	slog.Info("listening", "addr", addr)
+	return server.Run(ctx, addr)
+}

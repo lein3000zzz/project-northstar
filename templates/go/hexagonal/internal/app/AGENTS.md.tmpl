@@ -1,0 +1,7 @@
+# App
+
+Use cases. Each one coordinates the domain and calls ports.
+
+- Import `domain` and `ports` only, never an adapter.
+- Receive dependencies through constructors, as port interfaces.
+- Business rules belong in `domain`, not here.

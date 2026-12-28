@@ -1,0 +1,102 @@
+package http
+
+import (
+[[- if and .Example (eq .Options.http "nethttp") ]]
+	"context"
+	"errors"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"[[ .Module ]]/internal/domain"
+[[- else if .Example ]]
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/valyala/fasthttp"
+
+	"[[ .Module ]]/internal/domain"
+[[- else if eq .Options.http "nethttp" ]]
+	"net/http/httptest"
+	"strings"
+	"testing"
+[[- else ]]
+	"testing"
+
+	"github.com/valyala/fasthttp"
+[[- end ]]
+)
+[[- if .Example ]]
+
+type fakeTasks struct{}
+
+func (fakeTasks) Create(_ context.Context, title string) (domain.Task, error) {
+	switch title {
+	case "break":
+		return domain.Task{}, errors.New("secret detail")
+[[- if eq .Options.http "fasthttp" ]]
+	case "panic":
+		panic("secret detail")
+[[- end ]]
+	}
+	return domain.NewTask("1", title)
+}
+
+func (fakeTasks) Get(_ context.Context, id string) (domain.Task, error) {
+	if id != "1" && id != "a b" {
+		return domain.Task{}, domain.ErrTaskNotFound
+	}
+	return domain.Task{ID: id, Title: "Write docs"}, nil
+}
+[[- end ]]
+
+func TestRoutes(t *testing.T) {
+	server := NewServer([[ if .Example ]]fakeTasks{}[[ end ]])
+	tests := []struct {
+		name, method, path, body string
+		status                   int
+		want                     string
+	}{
+		{"health", "GET", "/healthz", "", 204, ""},
+[[- if .Example ]]
+		{"create", "POST", "/tasks", `{"title":"Write docs"}`, 201, `{"id":"1","title":"Write docs"}` + "\n"},
+		{"create without title", "POST", "/tasks", `{}`, 400, `{"error":"task title is empty"}` + "\n"},
+		{"create with bad JSON", "POST", "/tasks", `{`, 400, `{"error":"body is not valid JSON"}` + "\n"},
+		{"create with trailing data", "POST", "/tasks", `{"title":"a"} b`, 400, `{"error":"body is not valid JSON"}` + "\n"},
+[[- if eq .Options.http "fasthttp" ]]
+		{"create panics", "POST", "/tasks", `{"title":"panic"}`, 500, `{"error":"internal error"}` + "\n"},
+[[- end ]]
+		{"create fails", "POST", "/tasks", `{"title":"break"}`, 500, `{"error":"internal error"}` + "\n"},
+		{"get", "GET", "/tasks/1", "", 200, `{"id":"1","title":"Write docs"}` + "\n"},
+		{"get with encoded ID", "GET", "/tasks/a%20b", "", 200, `{"id":"a b","title":"Write docs"}` + "\n"},
+		{"get missing", "GET", "/tasks/2", "", 404, `{"error":"task not found"}` + "\n"},
+[[- end ]]
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, body := serve(server, tt.method, tt.path, tt.body)
+			if status != tt.status || body != tt.want {
+				t.Errorf("got %d %q, want %d %q", status, body, tt.status, tt.want)
+			}
+		})
+	}
+}
+[[ if eq .Options.http "nethttp" ]]
+func serve(s *Server, method, path, body string) (status int, response string) {
+	w := httptest.NewRecorder()
+	s.server.Handler.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+	return w.Code, w.Body.String()
+}
+[[- else ]]
+func serve(s *Server, method, path, body string) (status int, response string) {
+	var req fasthttp.Request
+	req.Header.SetMethod(method)
+	req.SetRequestURI(path)
+	req.SetBodyString(body)
+	var ctx fasthttp.RequestCtx
+	ctx.Init(&req, nil, nil)
+	s.server.Handler(&ctx)
+	return ctx.Response.StatusCode(), string(ctx.Response.Body())
+}
+[[- end ]]
