@@ -43,6 +43,12 @@ func TestGeneratedProjects(t *testing.T) {
 			for _, target := range tt.make {
 				command(t, dir, "make", target)
 			}
+			if strings.HasPrefix(tt.name, "guard-none") {
+				return
+			}
+			if code := cli.Run([]string{"check", dir}, t.Output(), t.Output()); code != 0 {
+				t.Errorf("check exited with %d", code)
+			}
 		})
 	}
 }
@@ -110,6 +116,14 @@ func TestRulesFire(t *testing.T) {
 				out, err := cmd.CombinedOutput()
 				output.Write(out)
 				failed = failed || err != nil
+			}
+			// check must agree with the project's own lint.
+			wantCode := 0
+			if tt.want != "" {
+				wantCode = 1
+			}
+			if code := cli.Run([]string{"check", dir}, t.Output(), t.Output()); code != wantCode {
+				t.Errorf("check exited with %d, want %d", code, wantCode)
 			}
 			switch {
 			case tt.want == "" && failed:

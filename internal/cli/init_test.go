@@ -92,7 +92,7 @@ func TestInitErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 			code, stdout, stderr := run(t, tt.args...)
-			if code != 1 || !strings.Contains(stderr, tt.want) || stdout != "" {
+			if code != exitError || !strings.Contains(stderr, tt.want) || stdout != "" {
 				t.Errorf("exit code %d, stdout %q, stderr %q, want stderr to contain %q", code, stdout, stderr, tt.want)
 			}
 			if entries, err := os.ReadDir("."); err != nil || len(entries) > 0 {

@@ -1,6 +1,9 @@
 package guard_test
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -59,5 +62,49 @@ func TestUnknownLanguage(t *testing.T) {
 	m.Language = "cobol"
 	if _, err := guard.Files(m); err == nil {
 		t.Error("expected an error")
+	}
+}
+
+func TestSync(t *testing.T) {
+	dir := t.TempDir()
+	m := goManifest()
+	both := []string{guard.GoArchLintFile, guard.GoDepguardFile}
+
+	sync := func(step string, wantUpdated, wantRemoved []string) {
+		t.Helper()
+		updated, removed, err := guard.Sync(dir, m)
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if !slices.Equal(updated, wantUpdated) || !slices.Equal(removed, wantRemoved) {
+			t.Errorf("%s: updated %v and removed %v, want %v and %v", step, updated, removed, wantUpdated, wantRemoved)
+		}
+	}
+	sync("first run", both, nil)
+	sync("second run", nil, nil)
+	if err := os.WriteFile(filepath.Join(dir, guard.GoDepguardFile), []byte("version: 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sync("after an edit", []string{guard.GoDepguardFile}, nil)
+	m.Guard = manifest.GuardNone
+	sync("after turning the guard off", nil, both)
+	if _, err := os.Stat(filepath.Join(dir, guard.Dir)); err == nil {
+		t.Error("an empty directory was left behind")
+	}
+	sync("still off", nil, nil)
+}
+
+func TestGoFilesRejectPackagesThatCannotMatch(t *testing.T) {
+	for _, pkg := range []string{"net/http/", "net/http/**", "net/http ", "net/http/$", "**", "example.com/x|.*", ""} {
+		m := goManifest()
+		m.Confine = map[string][]string{pkg: {"cmd"}}
+		if _, err := guard.Files(m); err == nil {
+			t.Errorf("confine accepts %q", pkg)
+		}
+		m = goManifest()
+		m.Layers["app"] = manifest.Layer{Path: "internal/app", External: []string{pkg}}
+		if _, err := guard.Files(m); err == nil {
+			t.Errorf("external accepts %q", pkg)
+		}
 	}
 }

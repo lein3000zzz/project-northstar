@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -51,7 +53,6 @@ type Manifest struct {
 	Guard        Guard             `yaml:"guard"`
 	Templates    string            `yaml:"templates"`
 	Options      map[string]string `yaml:"options,omitempty"`
-	Tools        map[string]string `yaml:"tools,omitempty"`
 	Layers       map[string]Layer  `yaml:"layers"`
 	// Confine maps a package to the only directories that may import it.
 	Confine map[string][]string `yaml:"confine,omitempty"`
@@ -65,12 +66,12 @@ type Layer struct {
 	MayImport []string `yaml:"may_import"`
 	// External lists the third-party packages this layer may import.
 	External []string `yaml:"external,omitempty"`
+	// Isolate stops the layer's direct subdirectories from importing each
+	// other.
+	Isolate bool `yaml:"isolate,omitempty"`
 }
 
-var (
-	layerName   = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
-	toolVersion = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
-)
+var layerName = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
 
 // Parse decodes and validates a manifest. Unknown fields are errors, so a typo
 // in a rule cannot silently disable it.
@@ -110,27 +111,22 @@ func (m *Manifest) Validate() error {
 	if !slices.Contains(Guards(), string(m.Guard)) {
 		report("guard %q is not one of %s", m.Guard, strings.Join(Guards(), ", "))
 	}
-	for _, name := range slices.Sorted(maps.Keys(m.Tools)) {
-		if !toolVersion.MatchString(m.Tools[name]) {
-			report("tools.%s: %q is not an exact version such as v1.2.3", name, m.Tools[name])
-		}
-	}
 	if len(m.Layers) == 0 {
 		report("layers is empty")
 	}
 
-	owner := map[string]string{}
-	for _, name := range m.LayerNames() {
+	for i, name := range m.LayerNames() {
 		layer := m.Layers[name]
 		if !layerName.MatchString(name) {
 			report("layers.%s: names use lowercase letters, digits, '-' and '_'", name)
 		}
 		if err := checkPath(layer.Path); err != nil {
 			report("layers.%s.path: %w", name, err)
-		} else if other, taken := owner[layer.Path]; taken {
-			report("layers.%s.path: %s already belongs to layer %s", name, layer.Path, other)
-		} else {
-			owner[layer.Path] = name
+		}
+		for _, other := range m.LayerNames()[:i] {
+			if a, b := layer.Path+"/", m.Layers[other].Path+"/"; strings.HasPrefix(a, b) || strings.HasPrefix(b, a) {
+				report("layers.%s.path: %s overlaps with layer %s", name, layer.Path, other)
+			}
 		}
 		for _, dep := range layer.MayImport {
 			if _, ok := m.Layers[dep]; !ok && dep != Any {
@@ -166,4 +162,35 @@ func checkPath(p string) error {
 		return fmt.Errorf("%q is not a plain directory path inside the project", p)
 	}
 	return nil
+}
+
+// Load reads the manifest of the project rooted at dir.
+func Load(dir string) (*Manifest, error) {
+	data, err := os.ReadFile(filepath.Join(dir, FileName)) // #nosec G304 -- reading the user's project is the point
+	if err != nil {
+		return nil, err
+	}
+	return Parse(data)
+}
+
+// FindRoot returns the closest directory at or above dir that has a manifest.
+func FindRoot(dir string) (string, error) {
+	start, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	// Without this, a mistyped directory would find the project around it.
+	if info, err := os.Stat(start); err != nil {
+		return "", err
+	} else if !info.IsDir() {
+		return "", fmt.Errorf("%s is not a directory", start)
+	}
+	for current := start; ; current = filepath.Dir(current) {
+		if info, err := os.Stat(filepath.Join(current, FileName)); err == nil && info.Mode().IsRegular() {
+			return current, nil
+		}
+		if current == filepath.Dir(current) {
+			return "", fmt.Errorf("no %s in %s or any directory above it", FileName, start)
+		}
+	}
 }

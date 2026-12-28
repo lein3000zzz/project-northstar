@@ -293,11 +293,10 @@ guard: none
 templates: 0.1.0
 options:
   http: fasthttp
-tools:
-  go-arch-lint: v1.19.3
 
 # What each layer may import. Code outside these directories is rejected.
-# external lists third-party packages; "*" allows any.
+# external lists third-party packages; "*" allows any. isolate keeps a layer's
+# direct subdirectories from importing each other (northstar check only).
 layers:
   domain:
     path: internal/domain
@@ -312,18 +311,26 @@ layers:
     path: internal/adapters
     may_import: [domain, ports, app]
     external: ["*"]
+    isolate: true
   cmd:
     path: cmd
     may_import: ["*"]
     external: ["*"]
 
 # Packages that may only be imported below the listed directories. An entry
-# covers the packages below it too, unless it ends in "$".
+# covers the packages below it too, unless it ends in "$". "C" is cgo.
 confine:
+  C: [internal/adapters, cmd]
+  crypto/tls: [internal/adapters, cmd]
   database/sql: [internal/adapters, cmd]
   github.com/fasthttp/router: [internal/adapters/http]
   github.com/valyala/fasthttp: [internal/adapters/http]
+  log/syslog: [internal/adapters, cmd]
   net$: [internal/adapters, cmd]
   net/http: [internal/adapters, cmd]
+  net/rpc: [internal/adapters, cmd]
+  net/smtp: [internal/adapters, cmd]
   os/exec: [internal/adapters, cmd]
+  plugin: [internal/adapters, cmd]
+  syscall: [internal/adapters, cmd]
 

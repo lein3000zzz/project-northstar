@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -178,9 +177,7 @@ func runInit(cmd *cobra.Command, args []string, flags initFlags) error {
 
 func report(w io.Writer, result initResult, asJSON bool, dir string) error {
 	if asJSON {
-		enc := json.NewEncoder(w)
-		enc.SetIndent("", "  ")
-		return enc.Encode(result)
+		return writeJSON(w, result)
 	}
 	var out strings.Builder
 	if result.DryRun {

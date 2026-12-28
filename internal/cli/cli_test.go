@@ -16,8 +16,8 @@ func TestRun(t *testing.T) {
 	}{
 		{name: "no arguments prints help", code: 0, wantStdout: "Usage:"},
 		{name: "version", args: []string{"--version"}, code: 0, wantStdout: "northstar version"},
-		{name: "unknown command", args: []string{"nope"}, code: 1, wantStderr: `unknown command "nope"`},
-		{name: "unknown flag", args: []string{"--nope"}, code: 1, wantStderr: "unknown flag: --nope"},
+		{name: "unknown command", args: []string{"nope"}, code: 2, wantStderr: `unknown command "nope"`},
+		{name: "unknown flag", args: []string{"--nope"}, code: 2, wantStderr: "unknown flag: --nope"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
