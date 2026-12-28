@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -65,6 +67,9 @@ type Layer struct {
 	MayImport []string `yaml:"may_import"`
 	// External lists the third-party packages this layer may import.
 	External []string `yaml:"external,omitempty"`
+	// Isolate stops the layer's direct subdirectories from importing each
+	// other.
+	Isolate bool `yaml:"isolate,omitempty"`
 }
 
 var (
@@ -166,4 +171,29 @@ func checkPath(p string) error {
 		return fmt.Errorf("%q is not a plain directory path inside the project", p)
 	}
 	return nil
+}
+
+// Load reads the manifest of the project rooted at dir.
+func Load(dir string) (*Manifest, error) {
+	data, err := os.ReadFile(filepath.Join(dir, FileName)) // #nosec G304 -- reading the user's project is the point
+	if err != nil {
+		return nil, err
+	}
+	return Parse(data)
+}
+
+// FindRoot returns the closest directory at or above dir that has a manifest.
+func FindRoot(dir string) (string, error) {
+	start, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	for current := start; ; current = filepath.Dir(current) {
+		if info, err := os.Stat(filepath.Join(current, FileName)); err == nil && info.Mode().IsRegular() {
+			return current, nil
+		}
+		if current == filepath.Dir(current) {
+			return "", fmt.Errorf("no %s in %s or any directory above it", FileName, start)
+		}
+	}
 }

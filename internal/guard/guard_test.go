@@ -1,6 +1,9 @@
 package guard_test
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -60,4 +63,30 @@ func TestUnknownLanguage(t *testing.T) {
 	if _, err := guard.Files(m); err == nil {
 		t.Error("expected an error")
 	}
+}
+
+func TestSync(t *testing.T) {
+	dir := t.TempDir()
+	m := goManifest()
+	both := []string{guard.GoArchLintFile, guard.GoDepguardFile}
+
+	sync := func(step string, want []string) {
+		t.Helper()
+		changed, err := guard.Sync(dir, m)
+		if err != nil {
+			t.Fatalf("%s: %v", step, err)
+		}
+		if !slices.Equal(changed, want) {
+			t.Errorf("%s: changed %v, want %v", step, changed, want)
+		}
+	}
+	sync("first run", both)
+	sync("second run", nil)
+	if err := os.WriteFile(filepath.Join(dir, guard.GoDepguardFile), []byte("version: 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sync("after an edit", []string{guard.GoDepguardFile})
+	m.Guard = manifest.GuardNone
+	sync("after turning the guard off", both)
+	sync("still off", nil)
 }

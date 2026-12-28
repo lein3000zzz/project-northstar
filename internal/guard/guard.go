@@ -3,7 +3,11 @@ package guard
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 
 	"go.yaml.in/yaml/v3"
 
@@ -12,6 +16,9 @@ import (
 
 // Dir holds the generated configuration inside a project.
 const Dir = ".northstar"
+
+// generated lists every file Files can return, for any language.
+var generated = []string{GoArchLintFile, GoDepguardFile}
 
 const header = "# Generated from " + manifest.FileName + ". Do not edit.\n" +
 	"# Change the rules there, then run `northstar sync`.\n"
@@ -42,4 +49,44 @@ func encode(v any) ([]byte, error) {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// Sync makes the generated configuration in the project rooted at dir match
+// the manifest, and returns the files it changed.
+func Sync(dir string, m *manifest.Manifest) (changed []string, err error) {
+	want, err := Files(m)
+	if err != nil {
+		return nil, err
+	}
+	// The root keeps a symlinked .northstar from leading outside the project.
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+
+	for _, file := range generated {
+		name := filepath.FromSlash(file)
+		content, wanted := want[file]
+		if !wanted {
+			switch err := root.Remove(name); {
+			case err == nil:
+				changed = append(changed, file)
+			case !errors.Is(err, fs.ErrNotExist):
+				return changed, err
+			}
+			continue
+		}
+		if got, err := root.ReadFile(name); err == nil && bytes.Equal(got, content) {
+			continue
+		}
+		if err := root.MkdirAll(Dir, 0o755); err != nil {
+			return changed, err
+		}
+		if err := root.WriteFile(name, content, 0o644); err != nil {
+			return changed, err
+		}
+		changed = append(changed, file)
+	}
+	return changed, nil
 }

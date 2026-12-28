@@ -1056,7 +1056,8 @@ tools:
   go-arch-lint: v1.19.3
 
 # What each layer may import. Code outside these directories is rejected.
-# external lists third-party packages; "*" allows any.
+# external lists third-party packages; "*" allows any. isolate keeps a layer's
+# direct subdirectories from importing each other.
 layers:
   domain:
     path: internal/domain
@@ -1071,6 +1072,7 @@ layers:
     path: internal/adapters
     may_import: [domain, ports, app]
     external: ["*"]
+    isolate: true
   cmd:
     path: cmd
     may_import: ["*"]
