@@ -45,6 +45,16 @@ jobs:
           version: v2.16.0
       - name: go.mod is tidy
         run: go mod tidy -diff
+      - name: Changed templates have a new version
+        run: |
+          url=https://github.com/lein3000zzz/project-northstar/releases/download/templates-schema-1/index.json
+          status=$(curl --silent --show-error --location --retry 3 --output index.json --write-out '%{http_code}' "$url")
+          case $status in
+            200) ;;
+            404) rm -f index.json ;; # nothing is published yet
+            *) echo "::error::Reading the published templates failed with status $status."; exit 1 ;;
+          esac
+          go run ./tools/release templates -index index.json
 
   e2e:
     name: Generated projects

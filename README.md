@@ -4,7 +4,17 @@
 generates a small working service, the rules that describe its layers, and the
 checks that fail when a rule is broken.
 
-> Early development. Nothing is released yet.
+## Install
+
+Download a binary from the
+[releases page](https://github.com/lein3000zzz/project-northstar/releases), or
+with Go 1.27 or newer:
+
+```sh
+go install github.com/lein3000zzz/project-northstar/cmd/northstar@latest
+```
+
+## Use
 
 ```sh
 northstar init orders --lang go --arch hexagonal --module github.com/you/orders
@@ -56,11 +66,11 @@ to it was intended. Review those changes like you would review code.
 `northstar check` exits with 0 if the architecture is intact, 1 if it is broken,
 and 2 if it could not be checked. Add `--json` for machine-readable output.
 
-## Planned for v1
+## Architectures
 
 | | Go | TypeScript | Rust |
 |---|---|---|---|
-| Hexagonal | first | next | next |
+| Hexagonal | yes | next | next |
 | Vertical slice | planned | planned | planned |
 | Modular monolith | planned | planned | planned |
 | Event-driven | planned | planned | planned |
@@ -81,7 +91,13 @@ After changing a template, run `go test ./internal/scaffold -update` and review
 the snapshot diff.
 
 Branch from `dev` and open the pull request against `dev`. Titles follow
-[Conventional Commits](https://www.conventionalcommits.org/).
+[Conventional Commits](https://www.conventionalcommits.org/). If you change a
+template, raise the version in `templates/bundle.yaml` unless that version is
+still unpublished.
+
+Merging `dev` into `main` publishes a release. The version follows from the
+commits: `feat` raises the minor version, `fix`, `perf`, and `revert` the patch
+version, and anything else alone releases nothing.
 
 ## License
 
