@@ -2,6 +2,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 
@@ -17,7 +18,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
-	if err := root.Execute(); err != nil {
+	if err := root.ExecuteContext(context.Background()); err != nil {
 		_, _ = fmt.Fprintln(stderr, "error:", err)
 		return 1
 	}
@@ -25,7 +26,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 }
 
 func newRoot() *cobra.Command {
-	return &cobra.Command{
+	root := &cobra.Command{
 		Use:           "northstar",
 		Short:         "Start a project in a chosen architecture and keep it there",
 		Version:       buildVersion(),
@@ -36,4 +37,6 @@ func newRoot() *cobra.Command {
 			return cmd.Help()
 		},
 	}
+	root.AddCommand(newInit())
+	return root
 }

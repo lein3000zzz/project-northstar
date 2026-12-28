@@ -1,0 +1,83 @@
+[[- if and .Example (eq .Options.http "nethttp") -]]
+package http
+
+import (
+	"encoding/json"
+	"errors"
+	"log/slog"
+	nethttp "net/http"
+
+	"[[ .Module ]]/internal/domain"
+	"[[ .Module ]]/internal/ports"
+)
+
+type taskHandler struct {
+	tasks ports.TaskService
+}
+
+type createTaskRequest struct {
+	Title string `json:"title"`
+}
+
+type taskResponse struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+type errorResponse struct {
+	Error string `json:"error"`
+}
+
+func registerTasks(mux *nethttp.ServeMux, tasks ports.TaskService) {
+	h := taskHandler{tasks: tasks}
+	mux.HandleFunc("POST /tasks", h.create)
+	mux.HandleFunc("GET /tasks/{id}", h.get)
+}
+
+func (h taskHandler) create(w nethttp.ResponseWriter, r *nethttp.Request) {
+	var body createTaskRequest
+	if err := json.NewDecoder(nethttp.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil {
+		if _, tooLarge := errors.AsType[*nethttp.MaxBytesError](err); tooLarge {
+			writeJSON(w, nethttp.StatusRequestEntityTooLarge, errorResponse{Error: "body is too large"})
+			return
+		}
+		writeJSON(w, nethttp.StatusBadRequest, errorResponse{Error: "body is not valid JSON"})
+		return
+	}
+	task, err := h.tasks.Create(r.Context(), body.Title)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, nethttp.StatusCreated, taskResponse(task))
+}
+
+func (h taskHandler) get(w nethttp.ResponseWriter, r *nethttp.Request) {
+	task, err := h.tasks.Get(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, nethttp.StatusOK, taskResponse(task))
+}
+
+func writeError(w nethttp.ResponseWriter, r *nethttp.Request, err error) {
+	switch {
+	case errors.Is(err, domain.ErrTaskTitleEmpty):
+		writeJSON(w, nethttp.StatusBadRequest, errorResponse{Error: domain.ErrTaskTitleEmpty.Error()})
+	case errors.Is(err, domain.ErrTaskNotFound):
+		writeJSON(w, nethttp.StatusNotFound, errorResponse{Error: domain.ErrTaskNotFound.Error()})
+	default:
+		slog.Error("request failed", "method", r.Method, "path", r.URL.Path, "error", err)
+		writeJSON(w, nethttp.StatusInternalServerError, errorResponse{Error: "internal error"})
+	}
+}
+
+func writeJSON(w nethttp.ResponseWriter, status int, body any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if err := json.NewEncoder(w).Encode(body); err != nil {
+		slog.Error("write response", "error", err)
+	}
+}
+[[ end ]]

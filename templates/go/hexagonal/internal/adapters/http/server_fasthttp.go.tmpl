@@ -1,0 +1,61 @@
+[[- if eq .Options.http "fasthttp" -]]
+package http
+
+import (
+	"context"
+	"time"
+
+	"github.com/fasthttp/router"
+	"github.com/valyala/fasthttp"
+[[- if .Example ]]
+
+	"[[ .Module ]]/internal/ports"
+[[- end ]]
+)
+
+const (
+	requestTimeout  = 10 * time.Second
+	idleTimeout     = time.Minute
+	shutdownTimeout = 10 * time.Second
+	maxBodyBytes    = 1 << 20
+)
+
+// Server is the HTTP server.
+type Server struct {
+	server *fasthttp.Server
+}
+
+// NewServer returns a server with every route registered.
+func NewServer([[ if .Example ]]tasks ports.TaskService[[ end ]]) *Server {
+	r := router.New()
+	r.GET("/healthz", func(ctx *fasthttp.RequestCtx) {
+		ctx.SetStatusCode(fasthttp.StatusNoContent)
+	})
+[[- if .Example ]]
+	registerTasks(r, tasks)
+[[- end ]]
+	return &Server{server: &fasthttp.Server{
+		Handler:               r.Handler,
+		ReadTimeout:           requestTimeout,
+		WriteTimeout:          requestTimeout,
+		IdleTimeout:           idleTimeout,
+		MaxRequestBodySize:    maxBodyBytes,
+		NoDefaultServerHeader: true,
+	}}
+}
+
+// Run serves on addr until ctx is cancelled, then lets open requests finish.
+func (s *Server) Run(ctx context.Context, addr string) error {
+	failed := make(chan error, 1)
+	go func() { failed <- s.server.ListenAndServe(addr) }()
+
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer cancel()
+	return s.server.ShutdownWithContext(ctx)
+}
+[[ end ]]

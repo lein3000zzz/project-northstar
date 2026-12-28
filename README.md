@@ -24,7 +24,11 @@ You need Go 1.27 or newer and
 make build   # bin/northstar
 make test
 make lint
+make e2e     # generates every kind of project and runs its own checks
 ```
+
+After changing a template, run `go test ./internal/scaffold -update` and review
+the snapshot diff.
 
 Branch from `dev` and open the pull request against `dev`. Titles follow
 [Conventional Commits](https://www.conventionalcommits.org/).

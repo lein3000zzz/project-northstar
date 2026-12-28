@@ -1,0 +1,93 @@
+[[- if and .Example (eq .Options.http "fasthttp") -]]
+package http
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+
+	"github.com/fasthttp/router"
+	"github.com/valyala/fasthttp"
+
+	"[[ .Module ]]/internal/domain"
+	"[[ .Module ]]/internal/ports"
+)
+
+type taskHandler struct {
+	tasks ports.TaskService
+}
+
+type createTaskRequest struct {
+	Title string `json:"title"`
+}
+
+type taskResponse struct {
+	ID    string `json:"id"`
+	Title string `json:"title"`
+}
+
+type errorResponse struct {
+	Error string `json:"error"`
+}
+
+func registerTasks(r *router.Router, tasks ports.TaskService) {
+	h := taskHandler{tasks: tasks}
+	r.POST("/tasks", h.create)
+	r.GET("/tasks/{id}", h.get)
+}
+
+func (h taskHandler) create(rc *fasthttp.RequestCtx) {
+	var body createTaskRequest
+	if err := json.Unmarshal(rc.PostBody(), &body); err != nil {
+		writeJSON(rc, fasthttp.StatusBadRequest, errorResponse{Error: "body is not valid JSON"})
+		return
+	}
+	ctx, cancel := requestContext()
+	defer cancel()
+	task, err := h.tasks.Create(ctx, body.Title)
+	if err != nil {
+		writeError(rc, err)
+		return
+	}
+	writeJSON(rc, fasthttp.StatusCreated, taskResponse(task))
+}
+
+func (h taskHandler) get(rc *fasthttp.RequestCtx) {
+	id, _ := rc.UserValue("id").(string)
+	ctx, cancel := requestContext()
+	defer cancel()
+	task, err := h.tasks.Get(ctx, id)
+	if err != nil {
+		writeError(rc, err)
+		return
+	}
+	writeJSON(rc, fasthttp.StatusOK, taskResponse(task))
+}
+
+// requestContext returns the context to pass inwards. A fasthttp.RequestCtx is
+// reused once its handler returns, so it must never leave this package.
+func requestContext() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), requestTimeout)
+}
+
+func writeError(rc *fasthttp.RequestCtx, err error) {
+	switch {
+	case errors.Is(err, domain.ErrTaskTitleEmpty):
+		writeJSON(rc, fasthttp.StatusBadRequest, errorResponse{Error: domain.ErrTaskTitleEmpty.Error()})
+	case errors.Is(err, domain.ErrTaskNotFound):
+		writeJSON(rc, fasthttp.StatusNotFound, errorResponse{Error: domain.ErrTaskNotFound.Error()})
+	default:
+		slog.Error("request failed", "method", string(rc.Method()), "path", string(rc.Path()), "error", err)
+		writeJSON(rc, fasthttp.StatusInternalServerError, errorResponse{Error: "internal error"})
+	}
+}
+
+func writeJSON(rc *fasthttp.RequestCtx, status int, body any) {
+	rc.SetStatusCode(status)
+	rc.SetContentType("application/json")
+	if err := json.NewEncoder(rc).Encode(body); err != nil {
+		slog.Error("write response", "error", err)
+	}
+}
+[[ end ]]

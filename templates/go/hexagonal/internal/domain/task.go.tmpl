@@ -1,0 +1,30 @@
+[[- if .Example -]]
+package domain
+
+import (
+	"errors"
+	"strings"
+)
+
+var (
+	// ErrTaskTitleEmpty means a task was given no title.
+	ErrTaskTitleEmpty = errors.New("task title is empty")
+	// ErrTaskNotFound means no task has the requested ID.
+	ErrTaskNotFound = errors.New("task not found")
+)
+
+// Task is something to be done.
+type Task struct {
+	ID    string
+	Title string
+}
+
+// NewTask returns a task with its title trimmed.
+func NewTask(id, title string) (Task, error) {
+	title = strings.TrimSpace(title)
+	if title == "" {
+		return Task{}, ErrTaskTitleEmpty
+	}
+	return Task{ID: id, Title: title}, nil
+}
+[[ end ]]

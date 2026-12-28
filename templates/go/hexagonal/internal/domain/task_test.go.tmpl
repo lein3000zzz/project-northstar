@@ -1,0 +1,26 @@
+[[- if .Example -]]
+package domain_test
+
+import (
+	"errors"
+	"testing"
+
+	"[[ .Module ]]/internal/domain"
+)
+
+func TestNewTask(t *testing.T) {
+	task, err := domain.NewTask("1", "  Write docs ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (domain.Task{ID: "1", Title: "Write docs"}); task != want {
+		t.Errorf("task = %+v, want %+v", task, want)
+	}
+}
+
+func TestNewTaskRejectsEmptyTitle(t *testing.T) {
+	if _, err := domain.NewTask("1", " \t"); !errors.Is(err, domain.ErrTaskTitleEmpty) {
+		t.Errorf("err = %v, want %v", err, domain.ErrTaskTitleEmpty)
+	}
+}
+[[ end ]]

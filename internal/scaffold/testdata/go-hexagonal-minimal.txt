@@ -1,0 +1,283 @@
+==> .gitignore <==
+/bin/
+coverage.out
+.env
+
+.idea/
+.vscode/
+.DS_Store
+
+==> Makefile <==
+.DEFAULT_GOAL := build
+
+.PHONY: build run test
+
+build:
+	go build -trimpath -o bin/orders ./cmd/orders
+
+run:
+	go run ./cmd/orders
+
+test:
+	go test -race ./...
+
+==> README.md <==
+# orders
+
+A Go HTTP service in a hexagonal architecture.
+
+```sh
+make run    # listens on :8080, set ADDR to change it
+make test
+```
+
+## Layout
+
+| Path | Holds | May import |
+|---|---|---|
+| `internal/domain` | Entities and business rules | nothing else in the project |
+| `internal/ports` | Interfaces between the core and the outside | `domain` |
+| `internal/app` | Use cases | `domain`, `ports` |
+| `internal/adapters` | HTTP, storage, and other outside systems | `domain`, `ports`, `app` |
+| `cmd/orders` | Wiring | everything |
+
+The rules are defined in [`northstar.yaml`](northstar.yaml).
+
+==> api/openapi.yaml <==
+openapi: 3.1.0
+info:
+  title: orders
+  version: 0.1.0
+paths:
+  /healthz:
+    get:
+      summary: Report that the service is running
+      responses:
+        "204":
+          description: Running
+
+==> cmd/orders/main.go <==
+// Command orders runs the HTTP service.
+package main
+
+import (
+	"cmp"
+	"context"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"example.com/orders/internal/adapters/http"
+)
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("service failed", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	server := http.NewServer()
+
+	addr := cmp.Or(os.Getenv("ADDR"), ":8080")
+	slog.Info("listening", "addr", addr)
+	return server.Run(ctx, addr)
+}
+
+==> configs/example.env <==
+# Settings are read from the environment. These are the defaults.
+ADDR=:8080
+
+==> go.mod <==
+module example.com/orders
+
+go 1.27.0
+
+require (
+	github.com/fasthttp/router v1.5.4
+	github.com/valyala/fasthttp v1.85.0
+)
+
+require (
+	github.com/klauspost/compress v1.21.0 // indirect
+	github.com/molecule-man/go-brrr v1.3.2-0.20261101111244-7f3bd1ff320b // indirect
+	github.com/savsgio/gotils v0.0.0-20240704082632-aef3928b8a38 // indirect
+	github.com/valyala/bytebufferpool v1.0.0 // indirect
+)
+
+==> go.sum <==
+github.com/fasthttp/router v1.5.4 h1:oxdThbBwQgsDIYZ3wR1IavsNl6ZS9WdjKukeMikOnC8=
+github.com/fasthttp/router v1.5.4/go.mod h1:3/hysWq6cky7dTfzaaEPZGdptwjwx0qzTgFCKEWRjgc=
+github.com/klauspost/compress v1.21.0 h1:sGk6j2IOVftytfzKQhHFlCqk29knNsn5S4tp4k0vNGw=
+github.com/klauspost/compress v1.21.0/go.mod h1:LUdAzn7YLVvxLpc7y3V1m40wESHTgc1422pwwBSKYuI=
+github.com/molecule-man/go-brrr v1.3.2-0.20261101111244-7f3bd1ff320b h1:nmBjbiedGGlb7TMOlvbY3dQgPc0Zal4sN2stR3PgrSc=
+github.com/molecule-man/go-brrr v1.3.2-0.20261101111244-7f3bd1ff320b/go.mod h1:7ybW6/7gA3oKY45jOfVNjSJDtrr6ea4tzbsTkjmQDC4=
+github.com/savsgio/gotils v0.0.0-20240704082632-aef3928b8a38 h1:D0vL7YNisV2yqE55+q0lFuGse6U8lxlg7fYTctlT5Gc=
+github.com/savsgio/gotils v0.0.0-20240704082632-aef3928b8a38/go.mod h1:sM7Mt7uEoCeFSCBM+qBrqvEo+/9vdmj19wzp3yzUhmg=
+github.com/valyala/bytebufferpool v1.0.0 h1:GqA5TC/0021Y/b9FG4Oi9Mr3q7XYx6KllzawFIhcdPw=
+github.com/valyala/bytebufferpool v1.0.0/go.mod h1:6bBcMArwyJ5K/AmCkWv1jt77kVWyCJ6HpOuEn7z0Csc=
+github.com/valyala/fasthttp v1.85.0 h1:SylVpFNRRbhs7IQNls4SIOnDNpo1Pht84YMTpvKMAUE=
+github.com/valyala/fasthttp v1.85.0/go.mod h1:kZIQch/uUu/NSVWak2tL9SHLS0O8kIAqWrrHmtmeic4=
+golang.org/x/net v0.65.0 h1:NiZK95UyWpPSIeZVsl5H2z+a8qIkbdgqW0FklA2Bpmw=
+golang.org/x/net v0.65.0/go.mod h1:ZX1VKpGHFtZWlJzoohc4zR6CQMLvEsAdDFWxAOLWRwQ=
+golang.org/x/text v0.45.0 h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=
+golang.org/x/text v0.45.0/go.mod h1:HyjXI45nxFL2/k49Jgo8aVuS9htpab6JRFtRaNntmaU=
+golang.org/x/tools v0.30.0 h1:BgcpHewrV5AUp2G9MebG4XPFI1E2W41zU1SaqVA9vJY=
+golang.org/x/tools v0.30.0/go.mod h1:c347cR/OJfw5TI+GfX7RUPNMdDRRbjvYTS0jPyvsVtY=
+
+==> internal/adapters/http/doc.go <==
+// Package http serves the application over HTTP. The HTTP library is an
+// implementation detail that no other package sees.
+package http
+
+==> internal/adapters/http/server_fasthttp.go <==
+package http
+
+import (
+	"context"
+	"time"
+
+	"github.com/fasthttp/router"
+	"github.com/valyala/fasthttp"
+)
+
+const (
+	requestTimeout  = 10 * time.Second
+	idleTimeout     = time.Minute
+	shutdownTimeout = 10 * time.Second
+	maxBodyBytes    = 1 << 20
+)
+
+// Server is the HTTP server.
+type Server struct {
+	server *fasthttp.Server
+}
+
+// NewServer returns a server with every route registered.
+func NewServer() *Server {
+	r := router.New()
+	r.GET("/healthz", func(ctx *fasthttp.RequestCtx) {
+		ctx.SetStatusCode(fasthttp.StatusNoContent)
+	})
+	return &Server{server: &fasthttp.Server{
+		Handler:               r.Handler,
+		ReadTimeout:           requestTimeout,
+		WriteTimeout:          requestTimeout,
+		IdleTimeout:           idleTimeout,
+		MaxRequestBodySize:    maxBodyBytes,
+		NoDefaultServerHeader: true,
+	}}
+}
+
+// Run serves on addr until ctx is cancelled, then lets open requests finish.
+func (s *Server) Run(ctx context.Context, addr string) error {
+	failed := make(chan error, 1)
+	go func() { failed <- s.server.ListenAndServe(addr) }()
+
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer cancel()
+	return s.server.ShutdownWithContext(ctx)
+}
+
+==> internal/adapters/http/server_test.go <==
+package http
+
+import (
+	"testing"
+
+	"github.com/valyala/fasthttp"
+)
+
+func TestRoutes(t *testing.T) {
+	server := NewServer()
+	tests := []struct {
+		name, method, path, body string
+		status                   int
+		want                     string
+	}{
+		{"health", "GET", "/healthz", "", 204, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status, body := serve(server, tt.method, tt.path, tt.body)
+			if status != tt.status || body != tt.want {
+				t.Errorf("got %d %q, want %d %q", status, body, tt.status, tt.want)
+			}
+		})
+	}
+}
+
+func serve(s *Server, method, path, body string) (status int, response string) {
+	var req fasthttp.Request
+	req.Header.SetMethod(method)
+	req.SetRequestURI(path)
+	req.SetBodyString(body)
+	var ctx fasthttp.RequestCtx
+	ctx.Init(&req, nil, nil)
+	s.server.Handler(&ctx)
+	return ctx.Response.StatusCode(), string(ctx.Response.Body())
+}
+
+==> internal/app/doc.go <==
+// Package app implements the use cases on top of the domain and the ports.
+package app
+
+==> internal/domain/doc.go <==
+// Package domain holds the entities and business rules. It depends on nothing
+// else in the project.
+package domain
+
+==> internal/ports/doc.go <==
+// Package ports defines the interfaces between the application and the outside
+// world.
+package ports
+
+==> northstar.yaml <==
+# The architecture of this project and the rules it follows.
+schema: 1
+language: go
+architecture: hexagonal
+guard: none
+templates: 0.1.0
+options:
+  http: fasthttp
+tools:
+  go-arch-lint: v1.19.3
+
+# What each layer may import. Code outside these directories is rejected.
+# external lists third-party packages; "*" allows any.
+layers:
+  domain:
+    path: internal/domain
+    may_import: []
+  ports:
+    path: internal/ports
+    may_import: [domain]
+  app:
+    path: internal/app
+    may_import: [domain, ports]
+  adapters:
+    path: internal/adapters
+    may_import: [domain, ports, app]
+    external: ["*"]
+  cmd:
+    path: cmd
+    may_import: ["*"]
+    external: ["*"]
+
+# Packages that may only be imported below the listed directories.
+confine:
+  github.com/fasthttp/router: [internal/adapters/http]
+  github.com/valyala/fasthttp: [internal/adapters/http]
+  net/http: [internal/adapters]
+

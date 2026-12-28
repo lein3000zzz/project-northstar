@@ -1,0 +1,33 @@
+# [[ .Name ]]
+
+A Go HTTP service in a hexagonal architecture.
+
+```sh
+make run    # listens on :8080, set ADDR to change it
+make test
+[[- if ne .Guard "none" ]]
+make lint
+[[- end ]]
+[[- if eq .Guard "full" ]]
+make check  # is the architecture intact?
+[[- end ]]
+```
+[[- if .Example ]]
+
+```sh
+curl -i localhost:8080/tasks -d '{"title":"Write the first task"}'
+curl -i localhost:8080/tasks/<id>
+```
+[[- end ]]
+
+## Layout
+
+| Path | Holds | May import |
+|---|---|---|
+| `internal/domain` | Entities and business rules | nothing else in the project |
+| `internal/ports` | Interfaces between the core and the outside | `domain` |
+| `internal/app` | Use cases | `domain`, `ports` |
+| `internal/adapters` | HTTP, storage, and other outside systems | `domain`, `ports`, `app` |
+| `cmd/[[ .Name ]]` | Wiring | everything |
+
+The rules are defined in [`northstar.yaml`](northstar.yaml).

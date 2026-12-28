@@ -1,0 +1,45 @@
+[[- if .Example -]]
+package app
+
+import (
+	"context"
+	"fmt"
+	"uuid"
+
+	"[[ .Module ]]/internal/domain"
+	"[[ .Module ]]/internal/ports"
+)
+
+// TaskService implements ports.TaskService.
+type TaskService struct {
+	tasks ports.TaskRepository
+}
+
+var _ ports.TaskService = (*TaskService)(nil)
+
+// NewTaskService returns a service that stores its tasks in the repository.
+func NewTaskService(tasks ports.TaskRepository) *TaskService {
+	return &TaskService{tasks: tasks}
+}
+
+// Create stores a new task.
+func (s *TaskService) Create(ctx context.Context, title string) (domain.Task, error) {
+	task, err := domain.NewTask(uuid.New().String(), title)
+	if err != nil {
+		return domain.Task{}, err
+	}
+	if err := s.tasks.Save(ctx, task); err != nil {
+		return domain.Task{}, fmt.Errorf("save task: %w", err)
+	}
+	return task, nil
+}
+
+// Get returns the task with the given ID.
+func (s *TaskService) Get(ctx context.Context, id string) (domain.Task, error) {
+	task, err := s.tasks.Find(ctx, id)
+	if err != nil {
+		return domain.Task{}, fmt.Errorf("find task: %w", err)
+	}
+	return task, nil
+}
+[[ end ]]

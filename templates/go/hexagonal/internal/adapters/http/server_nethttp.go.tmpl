@@ -1,0 +1,61 @@
+[[- if eq .Options.http "nethttp" -]]
+package http
+
+import (
+	"context"
+	nethttp "net/http"
+	"time"
+[[- if .Example ]]
+
+	"[[ .Module ]]/internal/ports"
+[[- end ]]
+)
+
+const (
+	requestTimeout  = 10 * time.Second
+	idleTimeout     = time.Minute
+	shutdownTimeout = 10 * time.Second
+[[- if .Example ]]
+	maxBodyBytes    = 1 << 20
+[[- end ]]
+)
+
+// Server is the HTTP server.
+type Server struct {
+	server *nethttp.Server
+}
+
+// NewServer returns a server with every route registered.
+func NewServer([[ if .Example ]]tasks ports.TaskService[[ end ]]) *Server {
+	mux := nethttp.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w nethttp.ResponseWriter, _ *nethttp.Request) {
+		w.WriteHeader(nethttp.StatusNoContent)
+	})
+[[- if .Example ]]
+	registerTasks(mux, tasks)
+[[- end ]]
+	return &Server{server: &nethttp.Server{
+		Handler:           mux,
+		ReadHeaderTimeout: requestTimeout,
+		ReadTimeout:       requestTimeout,
+		WriteTimeout:      requestTimeout,
+		IdleTimeout:       idleTimeout,
+	}}
+}
+
+// Run serves on addr until ctx is cancelled, then lets open requests finish.
+func (s *Server) Run(ctx context.Context, addr string) error {
+	s.server.Addr = addr
+	failed := make(chan error, 1)
+	go func() { failed <- s.server.ListenAndServe() }()
+
+	select {
+	case err := <-failed:
+		return err
+	case <-ctx.Done():
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
+	defer cancel()
+	return s.server.Shutdown(ctx)
+}
+[[ end ]]

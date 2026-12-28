@@ -1,0 +1,225 @@
+// Package bundle reads template bundles: the catalogue of what can be
+// generated, and the template files themselves.
+//
+// Bundles are data. Templates can only read the values in Data; they cannot
+// run commands, read files, or choose where output goes outside the project.
+package bundle
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"text/template"
+
+	"go.yaml.in/yaml/v3"
+)
+
+const (
+	// Schema is the bundle format this build understands.
+	Schema = 1
+
+	catalogFile = "bundle.yaml"
+	sharedDir   = "_shared"
+	suffix      = ".tmpl"
+	namePart    = "__name__"
+)
+
+var bundleVersion = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+
+// Catalog describes what a bundle can generate.
+type Catalog struct {
+	Schema    int                 `yaml:"schema"`
+	Version   string              `yaml:"version"`
+	Languages map[string]Language `yaml:"languages"`
+}
+
+// Language is a supported language with its architectures and options.
+type Language struct {
+	Title         string            `yaml:"title"`
+	Architectures map[string]string `yaml:"architectures"`
+	Options       map[string]Option `yaml:"options"`
+}
+
+// Option is a choice specific to one language, such as its HTTP library.
+type Option struct {
+	Title   string   `yaml:"title"`
+	Default string   `yaml:"default"`
+	Values  []string `yaml:"values"`
+}
+
+// Data is everything a template can read.
+type Data struct {
+	Name         string
+	Module       string
+	Architecture string
+	Guard        string
+	Options      map[string]string
+	Example      bool
+	Docker       bool
+	// Templates is the bundle version, recorded in the manifest.
+	Templates string
+	// Northstar is the version of this tool that the project should run.
+	Northstar string
+}
+
+// Bundle is an opened template bundle.
+type Bundle struct {
+	Catalog Catalog
+	files   fs.FS
+}
+
+// Open reads and validates the bundle rooted at files.
+func Open(files fs.FS) (*Bundle, error) {
+	raw, err := fs.ReadFile(files, catalogFile)
+	if err != nil {
+		return nil, fmt.Errorf("open template bundle: %w", err)
+	}
+	// The schema is read first so a newer format reports its version, not
+	// whichever field happens to be new.
+	var head struct {
+		Schema int `yaml:"schema"`
+	}
+	if err := yaml.Unmarshal(raw, &head); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", catalogFile, err)
+	}
+	if head.Schema != Schema {
+		return nil, fmt.Errorf("template bundle uses schema %d, this version understands schema %d", head.Schema, Schema)
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	b := &Bundle{files: files}
+	if err := dec.Decode(&b.Catalog); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", catalogFile, err)
+	}
+	if err := b.Catalog.validate(); err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", catalogFile, err)
+	}
+	return b, nil
+}
+
+func (c Catalog) validate() error {
+	if !bundleVersion.MatchString(c.Version) {
+		return fmt.Errorf("version %q is not of the form 1.2.3", c.Version)
+	}
+	if len(c.Languages) == 0 {
+		return errors.New("no languages")
+	}
+	for name, lang := range c.Languages {
+		if len(lang.Architectures) == 0 {
+			return fmt.Errorf("language %s has no architectures", name)
+		}
+		for option, spec := range lang.Options {
+			if !slices.Contains(spec.Values, spec.Default) {
+				return fmt.Errorf("language %s: the default of option %s is not one of its values", name, option)
+			}
+		}
+	}
+	return nil
+}
+
+// Language looks up a language by name.
+func (c Catalog) Language(name string) (Language, error) {
+	lang, ok := c.Languages[name]
+	if !ok {
+		return Language{}, unknown("language", name, slices.Sorted(maps.Keys(c.Languages)))
+	}
+	return lang, nil
+}
+
+// CheckArchitecture reports whether the language offers the architecture.
+func (l Language) CheckArchitecture(name string) error {
+	if _, ok := l.Architectures[name]; !ok {
+		return unknown("architecture", name, slices.Sorted(maps.Keys(l.Architectures)))
+	}
+	return nil
+}
+
+// ResolveOptions fills in defaults and rejects options or values the language
+// does not have.
+func (l Language) ResolveOptions(chosen map[string]string) (map[string]string, error) {
+	resolved := map[string]string{}
+	for name, spec := range l.Options {
+		resolved[name] = spec.Default
+	}
+	for _, name := range slices.Sorted(maps.Keys(chosen)) {
+		spec, ok := l.Options[name]
+		if !ok {
+			return nil, fmt.Errorf("--%s is not available for %s", name, l.Title)
+		}
+		if !slices.Contains(spec.Values, chosen[name]) {
+			return nil, unknown("--"+name+" value", chosen[name], spec.Values)
+		}
+		resolved[name] = chosen[name]
+	}
+	return resolved, nil
+}
+
+func unknown(kind, got string, known []string) error {
+	return fmt.Errorf("unknown %s %q, choose one of: %s", kind, got, strings.Join(known, ", "))
+}
+
+// Render renders the shared templates for language and those for data's
+// architecture, which win when both define a file. Templates that render to
+// nothing but whitespace are left out, which is how a template opts out.
+func (b *Bundle) Render(language string, data Data) (map[string][]byte, error) {
+	out := map[string][]byte{}
+	for _, layer := range []string{sharedDir, data.Architecture} {
+		root := path.Join(language, layer)
+		err := fs.WalkDir(b.files, root, func(file string, entry fs.DirEntry, err error) error {
+			if err != nil {
+				if layer == sharedDir && errors.Is(err, fs.ErrNotExist) {
+					return nil
+				}
+				return err
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			target, content, err := b.renderFile(root, file, data)
+			if err != nil {
+				return err
+			}
+			delete(out, target)
+			// Conditionals leave uneven blank lines at the end of a file.
+			if content = bytes.TrimRight(content, " \t\r\n"); len(content) > 0 {
+				out[target] = append(content, '\n')
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, fmt.Errorf("render templates: %w", err)
+		}
+	}
+	return out, nil
+}
+
+func (b *Bundle) renderFile(root, file string, data Data) (string, []byte, error) {
+	target, ok := strings.CutSuffix(strings.TrimPrefix(file, root+"/"), suffix)
+	if !ok {
+		return "", nil, fmt.Errorf("%s: template files must end in %s", file, suffix)
+	}
+	target = strings.ReplaceAll(target, namePart, data.Name)
+	if !fs.ValidPath(target) || !filepath.IsLocal(filepath.FromSlash(target)) {
+		return "", nil, fmt.Errorf("%s: output path %q is not inside the project", file, target)
+	}
+	raw, err := fs.ReadFile(b.files, file)
+	if err != nil {
+		return "", nil, err
+	}
+	tmpl, err := template.New(file).Delims("[[", "]]").Option("missingkey=error").Parse(string(raw))
+	if err != nil {
+		return "", nil, err
+	}
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, data); err != nil {
+		return "", nil, err
+	}
+	return target, buf.Bytes(), nil
+}
