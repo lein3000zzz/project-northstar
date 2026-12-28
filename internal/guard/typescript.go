@@ -80,7 +80,7 @@ func dependencyCruiser(m *manifest.Manifest) cruiserFile {
 		layers = append(layers, below(m.Layers[name].Path))
 	}
 	forbid("outside-layers", "Code outside every layer may not be imported.",
-		cruiserMatch{Path: layers}, cruiserMatch{PathNot: append(slices.Clone(layers), installed), DependencyTypesNot: []string{"core"}})
+		cruiserMatch{Path: layers}, cruiserMatch{PathNot: append(slices.Clone(layers), installed, `^package\.json$`), DependencyTypesNot: []string{"core"}})
 	for _, name := range m.LayerNames() {
 		layer := m.Layers[name]
 		from := cruiserMatch{Path: []string{below(layer.Path)}}

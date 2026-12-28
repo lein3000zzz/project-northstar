@@ -9,23 +9,25 @@ import (
 
 const prefix = "node:"
 
-// builtins lists Node's own modules, without those below them.
+// builtins lists Node's own modules. Anything else, such as "events/x", is an
+// npm package, even if it starts like one of them.
 var builtins = strings.Fields(`
-	assert async_hooks buffer child_process cluster console constants crypto
-	dgram diagnostics_channel dns domain events fs http http2 https inspector
-	module net os path perf_hooks process punycode querystring quic readline repl
-	sea sqlite stream string_decoder sys test timers tls trace_events tty url util
-	v8 vm wasi worker_threads zlib`)
+	assert assert/strict async_hooks buffer child_process cluster console
+	constants crypto dgram diagnostics_channel dns dns/promises domain events fs
+	fs/promises http http2 https inspector inspector/promises module net os path
+	path/posix path/win32 perf_hooks process punycode querystring quic readline
+	readline/promises repl sea sqlite stream stream/consumers stream/promises
+	stream/web string_decoder sys test test/reporters timers timers/promises tls
+	trace_events tty url util util/types v8 vm wasi worker_threads zlib`)
 
-// onlyPrefixed lists the ones that npm packages of the same name could be.
-var onlyPrefixed = []string{"quic", "sea", "sqlite", "test"}
+// onlyPrefixed lists the ones that are npm packages without the prefix.
+var onlyPrefixed = []string{"quic", "sea", "sqlite", "test", "test/reporters"}
 
 // Builtin returns the full name of a module that is part of Node, such as
 // "node:fs/promises" for "fs/promises".
 func Builtin(specifier string) (name string, ok bool) {
 	bare, prefixed := strings.CutPrefix(specifier, prefix)
-	first, _, _ := strings.Cut(bare, "/")
-	if !slices.Contains(builtins, first) || (!prefixed && slices.Contains(onlyPrefixed, first)) {
+	if !slices.Contains(builtins, bare) || (!prefixed && slices.Contains(onlyPrefixed, bare)) {
 		return "", false
 	}
 	return prefix + bare, true

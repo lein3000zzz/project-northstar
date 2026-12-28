@@ -69,6 +69,10 @@ layers:
     external: ["*"]
 ```
 
+In TypeScript projects, settings such as `vitest.config.ts` may stay in the root.
+Directories that tools look for there, such as `__mocks__` or `scripts`, need a
+layer like any other.
+
 `northstar.yaml` is the source of truth, so `check` cannot tell whether a change
 to it was intended. Review those changes like you would review code.
 

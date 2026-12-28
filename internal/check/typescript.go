@@ -43,13 +43,17 @@ type tsProject struct {
 	// local maps the names of packages whose code is in this project to their
 	// directory.
 	local map[string]string
-	// aliases maps names in package.json to the package they stand for.
-	aliases      map[string]string
-	dependencies map[string]bool
-	// subpaths is the "imports" field of package.json, with every target of
-	// each entry, because which one is used depends on who asks.
-	subpaths map[string][]string
-	scanned  map[string]*tsFile
+	// aliases maps names that packages are installed under to their real names.
+	aliases map[string]string
+	// dependencies are the packages that package.json asks for, and installed
+	// also has those that came with them.
+	dependencies, installed map[string]bool
+	// name is the project's own, and defined holds the "imports" and "exports"
+	// of its package.json. Which target of an entry is used depends on who asks,
+	// so they are all kept.
+	name    string
+	defined map[string][]string
+	scanned map[string]*tsFile
 }
 
 type tsFile struct {
@@ -58,24 +62,40 @@ type tsFile struct {
 }
 
 type packageJSON struct {
-	Name                 string            `json:"name"`
-	Dependencies         map[string]string `json:"dependencies"`
-	DevDependencies      map[string]string `json:"devDependencies"`
-	PeerDependencies     map[string]string `json:"peerDependencies"`
-	OptionalDependencies map[string]string `json:"optionalDependencies"`
-	Imports              map[string]any    `json:"imports"`
-	Exports              any               `json:"exports"`
+	name             string
+	dependencies     map[string]string
+	imports, exports any
 }
 
 func readPackage(name string) (p packageJSON, err error) {
-	data, err := os.ReadFile(name) // #nosec G304 -- fixed name in the user's project
+	fields, err := readJSON(name)
 	if err != nil {
 		return p, err
 	}
-	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte("\uFEFF")), &p); err != nil {
-		return p, fmt.Errorf("parse %s: %w", name, err)
+	p.name, _ = fields["name"].(string)
+	p.imports, p.exports = fields["imports"], fields["exports"]
+	p.dependencies = map[string]string{}
+	for _, group := range []string{"dependencies", "devDependencies", "peerDependencies", "optionalDependencies"} {
+		versions, _ := fields[group].(map[string]any)
+		for dependency, version := range versions {
+			p.dependencies[dependency], _ = version.(string)
+		}
 	}
 	return p, nil
+}
+
+// readJSON reads an object. Unlike a struct, a map does not confuse keys that
+// differ only in case.
+func readJSON(name string) (map[string]any, error) {
+	data, err := os.ReadFile(name) // #nosec G304 -- fixed names in the user's project
+	if err != nil {
+		return nil, err
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(bytes.TrimPrefix(data, []byte("\uFEFF")), &fields); err != nil {
+		return nil, fmt.Errorf("parse %s: %w", name, err)
+	}
+	return fields, nil
 }
 
 func checkTypeScript(root string, m *manifest.Manifest) ([]Violation, error) {
@@ -84,21 +104,17 @@ func checkTypeScript(root string, m *manifest.Manifest) ([]Violation, error) {
 		return nil, err
 	}
 	p := tsProject{
-		rules: rules{m}, root: root,
-		local: map[string]string{}, aliases: map[string]string{}, dependencies: map[string]bool{},
-		subpaths: map[string][]string{}, scanned: map[string]*tsFile{},
+		rules: rules{m}, root: root, local: map[string]string{}, aliases: map[string]string{},
+		dependencies: map[string]bool{}, installed: map[string]bool{},
+		name: pkg.name, defined: map[string][]string{}, scanned: map[string]*tsFile{},
 	}
-	if pkg.Name != "" && pkg.Exports != nil {
-		p.local[pkg.Name] = "." // Only then can it import itself by name.
+	if err := p.readLock(); err != nil {
+		return nil, err
 	}
-	for name, value := range pkg.Imports {
-		p.subpaths[name] = allTargets(value)
+	for name, version := range pkg.dependencies {
+		p.addDependency(name, version)
 	}
-	for _, group := range []map[string]string{pkg.Dependencies, pkg.DevDependencies, pkg.PeerDependencies, pkg.OptionalDependencies} {
-		for name, version := range group {
-			p.addDependency(name, version)
-		}
-	}
+	p.define(pkg)
 	violations, err := p.read()
 	if err != nil {
 		return nil, err
@@ -109,14 +125,21 @@ func checkTypeScript(root string, m *manifest.Manifest) ([]Violation, error) {
 	for i := range p.files {
 		p.scanned[p.files[i].path] = &p.files[i]
 	}
-	resolved, broken, err := p.resolve()
+	// With "{}", files below the root cannot bring settings of their own.
+	byNode, broken, err := p.resolve("", "{}")
 	if err != nil {
 		return nil, err
+	}
+	byTypes := byNode
+	if _, err := os.Stat(filepath.Join(root, "tsconfig.json")); err == nil {
+		if byTypes, broken, err = p.resolve("tsconfig.json", ""); err != nil {
+			return nil, err
+		}
 	}
 	violations = append(violations, broken...)
 	violations = append(violations, p.checkConfine()...)
 	for _, file := range p.files {
-		violations = append(violations, p.checkFile(file, resolved)...)
+		violations = append(violations, p.checkFile(file, byNode, byTypes)...)
 	}
 	return violations, nil
 }
@@ -139,19 +162,48 @@ func allTargets(value any) []string {
 	return targets
 }
 
-// expand returns what a specifier can stand for. Only those that start with
-// "#" stand for something else, relative to the project root.
-func (p *tsProject) expand(dir, specifier string) []origin {
-	if !strings.HasPrefix(specifier, "#") {
-		return []origin{{dir, specifier}}
+// define reads the names that package.json gives to files of this project.
+func (p *tsProject) define(pkg packageJSON) {
+	imports, _ := pkg.imports.(map[string]any)
+	for name, value := range imports {
+		p.defined[name] = allTargets(value)
 	}
-	targets, middle, longest := p.subpaths[specifier], "", -1
+	if pkg.exports == nil {
+		return // then the project cannot import itself by name
+	}
+	exports, _ := pkg.exports.(map[string]any)
+	subpaths := false
+	for name, value := range exports {
+		if strings.HasPrefix(name, ".") {
+			p.defined[p.name+name[1:]] = allTargets(value)
+			subpaths = true
+		}
+	}
+	if !subpaths {
+		p.defined[p.name] = allTargets(pkg.exports)
+	}
+	p.local[p.name] = "."
+}
+
+// isDefined reports whether only package.json can say what a specifier means.
+func (p *tsProject) isDefined(specifier string) bool {
+	return strings.HasPrefix(specifier, "#") || p.local[node.PackageOf(specifier)] == "."
+}
+
+// targetsOf returns the targets of the entry that Node.js picks for a
+// specifier: the exact one, or the most specific pattern.
+func (p *tsProject) targetsOf(specifier string) []origin {
+	targets, middle, best := p.defined[specifier], "", ""
 	if targets == nil {
-		for pattern, candidates := range p.subpaths {
+		for _, pattern := range slices.Sorted(maps.Keys(p.defined)) {
 			before, after, ok := strings.Cut(pattern, "*")
-			if ok && len(before) > longest && len(specifier) >= len(before)+len(after) &&
-				strings.HasPrefix(specifier, before) && strings.HasSuffix(specifier, after) {
-				targets, longest = candidates, len(before)
+			if !ok || len(specifier) < len(before)+len(after) ||
+				!strings.HasPrefix(specifier, before) || !strings.HasSuffix(specifier, after) {
+				continue
+			}
+			bestBefore, _, _ := strings.Cut(best, "*")
+			if best == "" || len(before) > len(bestBefore) || (len(before) == len(bestBefore) && len(pattern) > len(best)) {
+				targets, best = p.defined[pattern], pattern
 				middle = specifier[len(before) : len(specifier)-len(after)]
 			}
 		}
@@ -163,8 +215,33 @@ func (p *tsProject) expand(dir, specifier string) []origin {
 	return origins
 }
 
+// readLock learns from package-lock.json, if there is one, which packages get
+// installed, and under which names.
+func (p *tsProject) readLock() error {
+	lock, err := readJSON(filepath.Join(p.root, "package-lock.json"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	packages, _ := lock["packages"].(map[string]any)
+	for dir, entry := range packages {
+		name, ok := strings.CutPrefix(dir, "node_modules/")
+		if !ok || strings.Contains(name, "/node_modules/") {
+			continue
+		}
+		p.installed[name] = true
+		fields, _ := entry.(map[string]any)
+		if original, _ := fields["name"].(string); original != "" && original != name {
+			p.aliases[name] = original
+		}
+	}
+	return nil
+}
+
 func (p *tsProject) addDependency(name, version string) {
-	p.dependencies[name] = true
+	p.dependencies[name], p.installed[name] = true, true
 	if target, ok := strings.CutPrefix(version, "npm:"); ok {
 		if i := strings.LastIndex(target, "@"); i > 0 {
 			target = target[:i]
@@ -175,8 +252,8 @@ func (p *tsProject) addDependency(name, version string) {
 	}
 	for _, scheme := range []string{"file:", "link:", "portal:"} {
 		dir, ok := strings.CutPrefix(version, scheme)
-		if !ok {
-			continue
+		if !ok || strings.HasSuffix(dir, ".tgz") || strings.HasSuffix(dir, ".tar.gz") {
+			continue // an archive is installed like any other package
 		}
 		if !filepath.IsAbs(dir) {
 			dir = filepath.Join(p.root, filepath.FromSlash(dir))
@@ -230,8 +307,8 @@ func (p *tsProject) read() ([]Violation, error) {
 				return nil
 			}
 			// A project of its own, as long as no layer imports it.
-			if err == nil && nested.Name != "" {
-				p.local[nested.Name] = file
+			if err == nil && nested.name != "" {
+				p.local[nested.name] = file
 			}
 			return filepath.SkipDir
 		case entry.IsDir():
@@ -261,8 +338,9 @@ func (p *tsProject) read() ([]Violation, error) {
 		if err != nil {
 			return err
 		}
-		imports, complete := tsimport.Find(string(source))
-		if !complete && !strings.HasSuffix(file, "x") { // JSX can hold a lone backtick
+		jsx := strings.HasSuffix(file, "x") || strings.HasSuffix(file, ".js")
+		imports, complete := tsimport.Find(string(source), jsx)
+		if !complete && !jsx { // JSX can hold a lone backtick
 			violations = append(violations, Violation{
 				Rule: RuleSyntax, File: file, Message: "a template or comment does not end, so imports may be missing",
 			})
@@ -286,10 +364,13 @@ type origin struct{ dir, path string }
 type ownResolve struct{} // marks requests that come from resolve itself
 
 // resolve finds the files that imports lead to, with a bundler's resolver, so
-// that aliases and links are followed. An import that leads nowhere maps to "".
+// that links are followed. Imports that lead nowhere are left out. It does so
+// with the given options for tsconfig.json, because the type checker follows
+// the paths in there and Node.js does not.
+//
 // It also parses every file, which reports syntax errors and adds imports that
 // the scanner missed.
-func (p *tsProject) resolve() (resolved map[origin]string, broken []Violation, err error) {
+func (p *tsProject) resolve(tsconfig, tsconfigRaw string) (resolved map[origin]string, broken []Violation, err error) {
 	resolved = map[origin]string{}
 	if len(p.files) == 0 {
 		return resolved, nil, nil
@@ -301,17 +382,20 @@ func (p *tsProject) resolve() (resolved map[origin]string, broken []Violation, e
 	}
 	var mu sync.Mutex // the parser reports imports from several goroutines
 	plugin := api.Plugin{Name: "northstar", Setup: func(build api.PluginBuild) {
-		find := func(from origin) {
-			if _, done := resolved[from]; done || from.path == "" || misread(from.path) {
-				return
-			}
-			resolved[from] = ""
-			result := build.Resolve(from.path, api.ResolveOptions{
-				ResolveDir: filepath.Join(p.root, filepath.FromSlash(from.dir)),
-				Kind:       api.ResolveJSImportStatement, PluginData: ownResolve{},
-			})
-			if len(result.Errors) == 0 && !result.External {
-				resolved[from] = result.Path
+		tried := map[origin]bool{}
+		find := func(dir, specifier string) {
+			for _, from := range append(p.targetsOf(specifier), origin{dir, specifier}) {
+				if tried[from] || from.path == "" || misread(from.path) {
+					continue
+				}
+				tried[from] = true
+				result := build.Resolve(from.path, api.ResolveOptions{
+					ResolveDir: filepath.Join(p.root, filepath.FromSlash(from.dir)),
+					Kind:       api.ResolveJSImportStatement, PluginData: ownResolve{},
+				})
+				if len(result.Errors) == 0 && !result.External {
+					resolved[from] = result.Path
+				}
 			}
 		}
 		build.OnStart(func() (api.OnStartResult, error) {
@@ -319,9 +403,7 @@ func (p *tsProject) resolve() (resolved map[origin]string, broken []Violation, e
 			defer mu.Unlock()
 			for _, file := range p.files {
 				for _, imp := range file.imports {
-					for _, from := range p.expand(path.Dir(file.path), imp.Path) {
-						find(from)
-					}
+					find(path.Dir(file.path), imp.Path)
 				}
 			}
 			return api.OnStartResult{}, nil
@@ -336,9 +418,7 @@ func (p *tsProject) resolve() (resolved map[origin]string, broken []Violation, e
 			if file := p.scanned[name]; inside && file != nil {
 				if !slices.ContainsFunc(file.imports, func(i tsimport.Import) bool { return i.Path == args.Path }) {
 					file.imports = append(file.imports, tsimport.Import{Path: args.Path})
-					for _, from := range p.expand(path.Dir(name), args.Path) {
-						find(from)
-					}
+					find(path.Dir(name), args.Path)
 				}
 			}
 			return api.OnResolveResult{Path: args.Path, External: true}, nil
@@ -347,6 +427,7 @@ func (p *tsProject) resolve() (resolved map[origin]string, broken []Violation, e
 	options := api.BuildOptions{
 		AbsWorkingDir: p.root, EntryPointsAdvanced: entries, Outdir: "nothing-is-written", Write: false,
 		Bundle: true, Platform: api.PlatformNode, Format: api.FormatESModule, LogLevel: api.LogLevelSilent,
+		Tsconfig: tsconfig, TsconfigRaw: tsconfigRaw,
 		Loader:      map[string]api.Loader{".js": api.LoaderJSX},
 		Plugins:     []api.Plugin{plugin},
 		LogOverride: map[string]api.LogLevel{},
@@ -354,18 +435,16 @@ func (p *tsProject) resolve() (resolved map[origin]string, broken []Violation, e
 	for _, id := range computedImports {
 		options.LogOverride[id] = api.LogLevelWarning
 	}
-	// Only the root's settings count. Node.js ignores them all, so others could
-	// make this check see something else than what runs.
-	if _, err := os.Stat(filepath.Join(p.root, "tsconfig.json")); err == nil {
-		options.Tsconfig = "tsconfig.json"
-	} else {
-		options.TsconfigRaw = "{}"
-	}
 	result := api.Build(options)
 	for _, message := range result.Warnings {
-		if slices.Contains(computedImports, message.ID) && message.Location != nil {
-			if file := p.scanned[filepath.ToSlash(message.Location.File)]; file != nil {
-				file.imports = append(file.imports, tsimport.Import{Line: message.Location.Line})
+		at := message.Location
+		if at == nil || !slices.Contains(computedImports, message.ID) ||
+			strings.HasSuffix(strings.TrimSpace(at.LineText[:min(at.Column, len(at.LineText))]), "typeof") {
+			continue
+		}
+		if file := p.scanned[filepath.ToSlash(at.File)]; file != nil {
+			if computed := (tsimport.Import{Line: at.Line}); !slices.Contains(file.imports, computed) {
+				file.imports = append(file.imports, computed)
 			}
 		}
 	}
@@ -396,7 +475,7 @@ func misread(specifier string) bool {
 	return slices.ContainsFunc(strings.Split(rest, "/"), func(part string) bool { return part == "." || part == ".." })
 }
 
-func (p *tsProject) checkFile(file tsFile, resolved map[origin]string) []Violation {
+func (p *tsProject) checkFile(file tsFile, byNode, byTypes map[origin]string) []Violation {
 	var violations []Violation
 	from := p.layerOf(file.path)
 	if from == "" {
@@ -412,14 +491,8 @@ func (p *tsProject) checkFile(file tsFile, resolved map[origin]string) []Violati
 			}
 			continue
 		}
-		origins := p.expand(dir, imp.Path)
-		if len(origins) == 0 && from != "" {
-			report(RuleImport, "layer %s may not import %s, which is not in the imports of %s", from, imp.Path, packageFile)
-		}
-		for _, o := range origins {
-			for _, place := range p.locate(o, resolved[o]) {
-				p.checkPlace(file.path, place, report)
-			}
+		for _, place := range p.placesOf(origin{dir, imp.Path}, byNode, byTypes) {
+			p.checkPlace(file.path, place, report)
 		}
 	}
 	return violations
@@ -442,20 +515,20 @@ func (p *tsProject) checkPlace(file string, to place, report reporter) {
 		if _, builtin := node.Builtin(to.pkg); !builtin && !p.allowsExternal(from, to.pkg) {
 			report(RuleImport, "layer %s may not import %s", from, to.pkg)
 		}
+	case to.file == packageFile: // data that any code may read
 	default:
 		p.between(path.Dir(file), path.Dir(to.file), to.file, report)
 	}
 }
 
-// locate says where an import leads. found is where the resolver ended up, if
-// anywhere.
-func (p *tsProject) locate(from origin, found string) []place {
+// placesOf returns every place that an import can lead to. Node.js, the type
+// checker, and other tools can disagree, and the rules hold for all of them.
+func (p *tsProject) placesOf(from origin, byNode, byTypes map[origin]string) []place {
 	specifier := from.path
 	problem := func(why string) []place { return []place{{specifier: specifier, problem: why}} }
 	if name, ok := node.Builtin(specifier); ok {
 		return []place{{pkg: name}}
 	}
-	isPath := strings.HasPrefix(specifier, ".")
 	switch {
 	case strings.HasPrefix(specifier, "/"):
 		return problem("an absolute path")
@@ -463,72 +536,108 @@ func (p *tsProject) locate(from origin, found string) []place {
 		return problem("a URL")
 	case misread(specifier):
 		return problem("a path that tools read in different ways; use plain names")
+	case strings.HasPrefix(specifier, "."):
+		return p.pathPlaces(from, byNode[from], byTypes[from])
 	}
 
-	rel, inside := "", false
-	if found != "" {
-		if rel, inside = p.relative(found); !inside {
-			rel = filepath.ToSlash(found)
-		}
-		if i := strings.LastIndex("/"+rel, "/node_modules/"); i >= 0 {
-			installed := rel[i+len("node_modules/"):]
-			if isPath || node.PackageOf(installed) != node.PackageOf(specifier) {
-				specifier = installed // reached through a path or an alias
+	var places []place
+	if p.isDefined(specifier) {
+		for _, target := range p.targetsOf(specifier) {
+			if target.path != specifier {
+				places = append(places, p.placesOf(target, byNode, byTypes)...)
 			}
-			return p.packagePlace(specifier)
+		}
+	} else if p.installed[node.PackageOf(specifier)] && p.local[node.PackageOf(specifier)] == "" {
+		places = p.packagePlaces(specifier)
+	}
+	for _, found := range []string{byNode[from], byTypes[from]} {
+		if found != "" {
+			places = append(places, p.foundPlaces(specifier, found)...)
 		}
 	}
-	name := node.PackageOf(specifier)
-	if _, local := p.local[name]; !isPath && p.dependencies[name] && !local {
-		// Node.js looks nowhere else, but the type checker may.
-		places := p.packagePlace(specifier)
-		if inside {
-			places = append(places, p.filePlace(specifier, rel))
-		}
+	if len(places) > 0 {
 		return places
 	}
-	switch {
-	case inside:
-		return []place{p.filePlace(specifier, rel)}
-	case found != "":
-		return problem("which is outside the project")
-	case isPath:
-		target := path.Join(from.dir, specifier)
-		if target == ".." || strings.HasPrefix(target, "../") {
-			return problem("which is outside the project")
-		}
-		// The code may be missing while there is a declaration of it.
-		declaration := strings.TrimSuffix(target, path.Ext(target)) + ".d.ts"
-		if p.scanned[declaration] != nil {
-			return []place{{file: declaration}}
-		}
-		return problem("which does not exist")
+	if p.isDefined(specifier) {
+		return problem("which " + packageFile + " does not define")
 	}
+	name := node.PackageOf(specifier)
 	if base, ok := p.local[name]; ok {
 		return []place{{file: path.Join(base, strings.TrimPrefix(specifier, name), "index")}}
 	}
-	return p.packagePlace(specifier)
+	return p.packagePlaces(specifier)
 }
 
-// filePlace is a file in this project. Its imports must have been checked too.
-func (p *tsProject) filePlace(specifier, file string) place {
-	if p.layerOf(file) != "" && p.scanned[file] == nil && !slices.Contains(dataExtensions, path.Ext(file)) {
-		return place{specifier: specifier, problem: "a file that is not checked because of its name"}
+// pathPlaces are the files that a relative path can mean. Tools try extensions
+// and directories in different orders.
+func (p *tsProject) pathPlaces(from origin, found ...string) []place {
+	var places []place
+	for _, file := range found {
+		if file != "" {
+			places = append(places, p.foundPlaces(from.path, file)...)
+		}
 	}
-	return place{file: file}
+	target := path.Join(from.dir, from.path)
+	if target == ".." || strings.HasPrefix(target, "../") {
+		if len(places) == 0 {
+			places = []place{{specifier: from.path, problem: "which is outside the project"}}
+		}
+		return places
+	}
+	for _, stem := range []string{target, strings.TrimSuffix(target, path.Ext(target)), target + "/index"} {
+		for _, extension := range slices.Concat([]string{""}, codeExtensions, []string{".d.ts", ".d.mts", ".d.cts"}) {
+			// "a.js" stands for a.ts, but not for a file "a" or "a/index.ts".
+			if file := stem + extension; p.scanned[file] != nil && (extension != "" || stem == target) {
+				places = append(places, place{file: file})
+			}
+		}
+	}
+	if len(places) == 0 {
+		return []place{{specifier: from.path, problem: "which does not exist"}}
+	}
+	return places
 }
 
-// packagePlace is an npm package, under its real name.
-func (p *tsProject) packagePlace(specifier string) []place {
+// foundPlaces says what the file is that a resolver found.
+func (p *tsProject) foundPlaces(specifier, found string) []place {
+	file, inside := p.relative(found)
+	if !inside {
+		file = filepath.ToSlash(found)
+	}
+	if i := strings.LastIndex("/"+file, "/node_modules/"); i >= 0 {
+		installed := file[i+len("node_modules/"):]
+		if node.PackageOf(installed) != node.PackageOf(specifier) {
+			specifier = installed // reached through a path or an alias
+		}
+		return p.packagePlaces(specifier)
+	}
+	if !inside {
+		return []place{{specifier: specifier, problem: "which is outside the project"}}
+	}
+	// Its own imports must have been checked too.
+	if p.layerOf(file) != "" && p.scanned[file] == nil && !slices.Contains(dataExtensions, path.Ext(file)) {
+		return []place{{specifier: specifier, problem: "a file that is not checked because of its name"}}
+	}
+	return []place{{file: file}}
+}
+
+// packagePlaces is an npm package, under its real name.
+func (p *tsProject) packagePlaces(specifier string) []place {
 	name := node.PackageOf(specifier)
+	original, ok := p.aliases[name]
+	if !ok {
+		original = name
+		if pkg, err := readPackage(filepath.Join(p.root, "node_modules", filepath.FromSlash(name), packageFile)); err == nil && pkg.name != "" {
+			original = pkg.name
+		}
+		p.aliases[name] = original
+	}
+	places := []place{{pkg: original + strings.TrimPrefix(specifier, name)}}
 	types := "@types/" + strings.ReplaceAll(strings.TrimPrefix(name, "@"), "/", "__")
 	if !p.dependencies[name] && !p.dependencies[types] {
-		return []place{{pkg: specifier}, {specifier: specifier, problem: "which is not a dependency in " + packageFile}}
+		places = append(places, place{specifier: specifier, problem: "which is not a dependency in " + packageFile})
 	}
-	if target, ok := p.aliases[name]; ok {
-		specifier = target + strings.TrimPrefix(specifier, name)
-	}
-	return []place{{pkg: specifier}}
+	return places
 }
 
 // checkConfine reports entries that cannot match anything.

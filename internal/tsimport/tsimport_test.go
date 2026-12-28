@@ -39,8 +39,10 @@ func TestFind(t *testing.T) {
 		{"dynamic template", "import(`a`)", []string{"1 a"}},
 		{"import type expression", `let a: import("a").A`, []string{"1 a"}},
 		{"spread", `[...require("a")]`, []string{"1 a"}},
-		{"computed", "import(`a/${b}`); require('a' + b); import(a)", []string{"1 ?", "1 ?"}},
+		{"computed", "import(`a/${b}`); require('a' + b); import(a)", []string{"1 ?", "1 ?", "1 ?"}},
 		{"indirect", `require.call(null, "a"); require?.("b"); require.resolve("c")`, []string{"1 ?", "1 ?"}},
+		{"computed in odd places", "try { require(a) } catch {}\nb ? import(c) : d\ne(require(f.g))", []string{"1 ?", "2 ?", "3 ?"}},
+		{"untyped methods", "class A { require(a) { } async import({ b }) { } import(...c) { } }", nil},
 		{"methods", "interface A { import(a: string): B; require?: C }\nclass D { async import(a) {} require() {} }", nil},
 		{"escaped", `import "\x61\u0062\u{63}"`, []string{"1 abc"}},
 		{"references", "/// <reference path=\"a.ts\" />\n/// <reference resolution-mode=\"import\" types='b' />", []string{"1 ./a.ts", "2 b"}},
@@ -59,13 +61,20 @@ func TestFind(t *testing.T) {
 		{"after a regular expression behind a block", "if (a) {}\n/`/.test(b);\nimport type { c } from 'c'", []string{"3 c"}},
 		{"after a division by a call", "a = (b) / 2; import('c'); d = (e) / 2", []string{"1 c"}},
 		{"after other line ends", "// a\rimport 'b' // c\u2028import 'd'", []string{"1 b", "1 d"}},
+		{"after other divisions", "a! / 2; b++ / 2; c.of / 2; ({}) / 2; ({ d: 1 } / 2) // `\nimport type { c } from 'c'\n// `", []string{"2 c"}},
+		{"after other regular expressions", "export default /`/\nfor await (a of b) /`/.test(a)\nif (a </`/) {}\nimport type { c } from 'c'", []string{"4 c"}},
+		{"after a number with a dot", "a = 1.\nimport type { c } from 'c'", []string{"2 c"}},
+		{"private methods", `this.#require("a"); this.#import("b")`, nil},
+		{"own function", "function require(a) { return a }\nrequire('b')", nil},
+		{"module.require", "module.require('a'); module.require(b); x.require('c')", []string{"1 a", "1 ?"}},
+		{"several references", `/// <reference no-default-lib="a>b" types="c" />`, []string{"1 c"}},
 		{"many without an end", strings.Repeat("import a ", 100_000), nil},
 		{"unfinished", "import {", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var got []string
-			imports, _ := Find(tt.source)
+			imports, _ := Find(tt.source, strings.Contains(tt.name, "JSX"))
 			for _, i := range imports {
 				got = append(got, fmt.Sprintf("%d %s", i.Line, orComputed(i.Path)))
 			}
@@ -78,7 +87,7 @@ func TestFind(t *testing.T) {
 
 func TestFindReportsCutSource(t *testing.T) {
 	for source, want := range map[string]bool{"import 'a'": true, "a = `b`": true, "a = `b": false, "a = `b${c}`": true, "a = `b${c}": false, "/* a": false} {
-		if _, complete := Find(source); complete != want {
+		if _, complete := Find(source, false); complete != want {
 			t.Errorf("Find(%q) complete = %v, want %v", source, complete, want)
 		}
 	}
@@ -93,5 +102,5 @@ func orComputed(path string) string {
 
 func FuzzFind(f *testing.F) {
 	f.Add("import a from 'a'; `${{}}`; /x/")
-	f.Fuzz(func(_ *testing.T, source string) { Find(source) }) // must end, without a panic
+	f.Fuzz(func(_ *testing.T, source string) { Find(source, true); Find(source, false) }) // must end, without a panic
 }

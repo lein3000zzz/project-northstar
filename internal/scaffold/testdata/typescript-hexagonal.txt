@@ -90,7 +90,8 @@ module.exports = {
           "^src/main/",
           "^src/ports/",
           "^tests/",
-          "(^|/)node_modules/"
+          "(^|/)node_modules/",
+          "^package\\.json$"
         ],
         "dependencyTypesNot": [
           "core"
@@ -415,11 +416,10 @@ module.exports = {
     },
     {
       "name": "confine-11",
-      "comment": "node:module is only allowed in src/adapters, src/main, tests.",
+      "comment": "node:module is only allowed in src/main, tests.",
       "severity": "error",
       "from": {
         "pathNot": [
-          "^src/adapters/",
           "^src/main/",
           "^tests/"
         ]
@@ -861,7 +861,7 @@ confine:
   node:http2: [src/adapters, src/main, tests]
   node:https: [src/adapters, src/main, tests]
   node:inspector: [src/adapters, src/main, tests]
-  node:module: [src/adapters, src/main, tests]
+  node:module: [src/main, tests]
   node:net: [src/adapters, src/main, tests]
   node:process: [src/adapters, src/main, tests]
   node:repl: [src/adapters, src/main, tests]
@@ -1114,7 +1114,7 @@ const port = Number(address.slice(separator + 1));
 
 const server = newServer(new Tasks(new MemoryTasks()));
 
-const shutdownTimeout = 10_000;
+const shutdownTimeout = 8_000;
 
 // Lets open requests finish, for a while. A second signal ends the process at
 // once.

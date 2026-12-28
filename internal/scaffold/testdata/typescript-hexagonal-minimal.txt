@@ -116,7 +116,7 @@ confine:
   node:http2: [src/adapters, src/main, tests]
   node:https: [src/adapters, src/main, tests]
   node:inspector: [src/adapters, src/main, tests]
-  node:module: [src/adapters, src/main, tests]
+  node:module: [src/main, tests]
   node:net: [src/adapters, src/main, tests]
   node:process: [src/adapters, src/main, tests]
   node:repl: [src/adapters, src/main, tests]
@@ -210,7 +210,7 @@ const port = Number(address.slice(separator + 1));
 
 const server = newServer();
 
-const shutdownTimeout = 10_000;
+const shutdownTimeout = 8_000;
 
 // Lets open requests finish, for a while. A second signal ends the process at
 // once.

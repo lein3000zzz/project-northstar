@@ -2,8 +2,7 @@
 // including those that only concern types, which compilers drop.
 //
 // It splits the source into tokens but does not parse it, so a caller that must
-// not miss an import should compare the result with that of a parser. That also
-// finds imports whose path is a variable, which look like methods of that name.
+// not miss an import should compare the result with that of a parser.
 package tsimport
 
 import (
@@ -39,9 +38,10 @@ type token struct {
 func (t token) is(value string) bool { return t.kind != text && t.value == value }
 
 // Find returns the imports in source, in order. It reports false if the source
-// ends inside a template or comment, which means that some may be missing.
-func Find(source string) (imports []Import, complete bool) {
-	l := lexer{source: source, line: 1}
+// ends inside a template or comment, which means that some may be missing. jsx
+// says whether the source can contain JSX.
+func Find(source string, jsx bool) (imports []Import, complete bool) {
+	l := lexer{source: source, line: 1, jsx: jsx}
 	l.run()
 	imports = l.references
 	tokens := l.tokens
@@ -51,22 +51,55 @@ func Find(source string) (imports []Import, complete bool) {
 		}
 		return tokens[i]
 	}
+	// isMethod tells a declaration such as "import(a: string)" from a call.
+	isMethod := func(i int) bool {
+		first, second := get(i+2), get(i+3)
+		if first.is(")") || first.is(".") || first.is("{") ||
+			(first.kind == word && (second.is(":") || (second.is("?") && get(i+4).is(":")))) {
+			return true
+		}
+		if before := get(i - 1); before.is("?") || before.is("(") || before.is("=") {
+			return false
+		}
+		depth := 0
+		for j := i + 1; j < len(tokens); j++ {
+			if tokens[j].is("(") {
+				depth++
+			} else if tokens[j].is(")") {
+				if depth--; depth == 0 {
+					return get(j+1).is("{") || get(j+1).is(":")
+				}
+			}
+		}
+		return false
+	}
 	call := func(i int) { // tokens[i] is followed by "("
 		argument, end := get(i+2), get(i+3)
 		switch {
 		case argument.kind == text && (end.is(")") || end.is(",")):
 			imports = append(imports, Import{Path: argument.value, Line: tokens[i].line})
-		case argument.kind == text, argument.is("`"):
+		case argument.kind == text, argument.is("`"), get(i - 1).is("."), !isMethod(i):
 			imports = append(imports, Import{Line: tokens[i].line})
 		}
 	}
+	// A file can have a function of its own with this name.
+	ownRequire := false
 	for i, t := range tokens {
-		if t.kind != word || (get(i-1).is(".") && !get(i-2).is(".")) {
-			continue // a property; "...import()" is not
+		ownRequire = ownRequire || (t.is("function") && get(i+1).is("require"))
+	}
+	for i, t := range tokens {
+		if t.kind != word || get(i-1).is("#") {
+			continue
+		}
+		if get(i-1).is(".") && !get(i-2).is(".") && (!t.is("require") || !get(i-2).is("module")) {
+			continue // a property; "...import()" is not, and neither is module.require
 		}
 		next := get(i + 1)
 		switch t.value {
 		case "require":
+			if ownRequire && !get(i-1).is(".") {
+				continue
+			}
 			indirect := next.is(".") && slices.Contains([]string{"apply", "bind", "call"}, get(i+2).value)
 			switch {
 			case next.is("("):
@@ -123,6 +156,7 @@ func findFrom(tokens []token) (Import, bool) {
 }
 
 type lexer struct {
+	jsx        bool
 	source     string
 	at, line   int
 	tokens     []token
@@ -137,8 +171,13 @@ type lexer struct {
 	cut            bool // the source ended too early
 }
 
-// reference matches a triple-slash directive that pulls in other files.
-var reference = regexp.MustCompile(`^///\s*<reference\s(?:[^>]*\s)?(path|types)\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+// A triple-slash directive pulls in other files.
+var (
+	reference = regexp.MustCompile(`^///\s*<reference\s`)
+	attribute = regexp.MustCompile(`\s(path|types)\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+)
+
+var number = regexp.MustCompile(`^[0-9][0-9A-Za-z_.]*`)
 
 func (l *lexer) run() {
 	if strings.HasPrefix(l.source, "#!") {
@@ -152,14 +191,17 @@ func (l *lexer) run() {
 			l.line++
 			l.at++
 		case strings.HasPrefix(rest, "//"):
-			if m := reference.FindStringSubmatch(rest); m != nil {
-				path := m[2] + m[3]
-				if m[1] == "path" && !strings.HasPrefix(path, ".") && !strings.HasPrefix(path, "/") {
-					path = "./" + path
-				}
-				l.references = append(l.references, Import{Path: path, Line: l.line})
-			}
+			start := l.at
 			l.skipLine()
+			if comment := l.source[start:l.at]; reference.MatchString(comment) {
+				for _, m := range attribute.FindAllStringSubmatch(comment, -1) {
+					path := m[2] + m[3]
+					if m[1] == "path" && !strings.HasPrefix(path, ".") && !strings.HasPrefix(path, "/") {
+						path = "./" + path
+					}
+					l.references = append(l.references, Import{Path: path, Line: l.line})
+				}
+			}
 		case strings.HasPrefix(rest, "/*"):
 			end := strings.Index(rest[2:], "*/")
 			if end < 0 {
@@ -200,6 +242,9 @@ func (l *lexer) run() {
 				if end < 0 {
 					end = len(rest)
 				}
+				if number := number.FindString(rest); number != "" {
+					end = len(number) // with its dots, which are not property access
+				}
 				l.emit(word, rest[:end], end)
 			default:
 				l.emit(other, rest[:size], size)
@@ -217,7 +262,8 @@ func (l *lexer) emit(k kind, value string, size int) {
 	if k == other && value == "(" {
 		n := len(l.tokens)
 		l.conditions = append(l.conditions, n > 0 && l.tokens[n-1].kind == word &&
-			slices.Contains([]string{"if", "while", "for", "with"}, l.tokens[n-1].value))
+			(slices.Contains([]string{"if", "while", "for", "with"}, l.tokens[n-1].value) ||
+				(n > 1 && l.tokens[n-1].is("await") && l.tokens[n-2].is("for"))))
 	}
 	if n := len(l.conditions); k == other && value == ")" && size == 1 && n > 0 {
 		l.afterCondition = l.conditions[n-1]
@@ -286,25 +332,39 @@ func (l *lexer) template(first bool) {
 }
 
 // beforeRegex lists words after which a value, not an operator, follows.
-var beforeRegex = strings.Fields("await case delete do else in instanceof new of return throw typeof void yield")
+var beforeRegex = strings.Fields("await case default delete do else in instanceof new of return throw typeof void yield")
 
+// regexCanStart reports whether a slash starts a regular expression, rather than
+// dividing the value before it.
 func (l *lexer) regexCanStart() bool {
-	if len(l.tokens) == 0 {
+	n := len(l.tokens)
+	if n == 0 {
 		return true
 	}
-	last := l.tokens[len(l.tokens)-1]
-	switch last.kind {
-	case word:
-		return slices.Contains(beforeRegex, last.value)
-	case text:
-		return false
-	default:
-		if last.value == ")" {
-			return l.afterCondition
-		}
-		// "}" usually ends a block, and "</" is a closing tag in JSX.
-		return !slices.Contains([]string{"]", "`", "<"}, last.value)
+	last, before := l.tokens[n-1], token{kind: other}
+	if n > 1 {
+		before = l.tokens[n-2]
 	}
+	switch {
+	case last.kind == text, last.is("]"), last.is("`"):
+		return false
+	case last.kind == word:
+		return slices.Contains(beforeRegex, last.value) && !before.is(".") && !before.is("#")
+	case last.is(")"):
+		return l.afterCondition
+	case last.is("}"):
+		// It ends a block more often than a value if a new line follows.
+		return last.line != l.line
+	case last.is("<"):
+		return !l.jsx || l.source[l.at-1] != '<' // "</" is a closing tag in JSX
+	case last.is("+"), last.is("-"):
+		return !before.is(last.value) // "a++ / b"
+	case last.is("!"):
+		// "a! / b" asserts that a is not null; "!/a/" negates.
+		isValue := (before.kind == word && !slices.Contains(beforeRegex, before.value)) || before.is(")") || before.is("]")
+		return !isValue
+	}
+	return true
 }
 
 func (l *lexer) regex() {

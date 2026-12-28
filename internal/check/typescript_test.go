@@ -63,7 +63,7 @@ func TestTypeScriptRules(t *testing.T) {
 		{"of a directory", map[string]string{domain: `import "../app";`, "src/app/index.ts": ""}, []string{"import src/domain/x.ts:1"}},
 		{"missing file", map[string]string{domain: `import "../app/later.ts";`}, []string{"import src/domain/x.ts:1"}},
 		{"after a regular expression", map[string]string{domain: "if (a) /`/.test(b);\nimport(\"../app/tasks.ts\");"}, []string{"import src/domain/x.ts:2"}},
-		{"missed by the scanner", map[string]string{domain: "if (a </`/) {}\nimport(\"../app/tasks.ts\");"}, []string{"import src/domain/x.ts", "syntax src/domain/x.ts"}},
+		{"missed by the scanner", map[string]string{domain: "if (a) {} /`/.test(b);\nimport(\"../app/tasks.ts\");"}, []string{"import src/domain/x.ts", "syntax src/domain/x.ts"}},
 		{"in JavaScript", map[string]string{"src/domain/x.js": `import "../app/tasks.ts";`}, []string{"import src/domain/x.js:1"}},
 		{"in a declaration file", map[string]string{"src/domain/x.d.ts": `import type { a } from "../app/tasks.ts";`}, []string{"import src/domain/x.d.ts:1"}},
 		{"in a hidden directory", map[string]string{"src/domain/.x/x.ts": `import "../../app/tasks.ts";`}, []string{"import src/domain/.x/x.ts:1"}},
@@ -71,6 +71,7 @@ func TestTypeScriptRules(t *testing.T) {
 		{"computed from a variable", map[string]string{domain: "await import(a);"}, []string{"import src/domain/x.ts:1"}},
 		{"computed where any layer but not any package is allowed", map[string]string{"src/app/x.ts": "await import(a);"}, []string{"import src/app/x.ts:1"}},
 		{"require under another name", map[string]string{"src/domain/x.cjs": "const load = require;\nload(\"../app/tasks.ts\");"}, []string{"import src/domain/x.cjs:1"}},
+		{"computed inside try", map[string]string{"src/domain/x.cjs": "try { require(a).b } catch {}"}, []string{"import src/domain/x.cjs:1"}},
 		{"methods named like imports", map[string]string{
 			domain: "export interface A { import(a: string): void; require(b: boolean): void }\nexport class B { async import(a: string) { return a } }",
 		}, nil},
@@ -92,7 +93,7 @@ func TestTypeScriptRules(t *testing.T) {
 		{"file with another extension", map[string]string{"src/domain/impl.txt": "", "src/domain/x.cjs": `require("./impl.txt");`}, []string{"import src/domain/x.cjs:1"}},
 		{"extension in capitals", map[string]string{"src/domain/impl.TS": ""}, []string{"layout src/domain/impl.TS"}},
 		{"data", map[string]string{"src/domain/a.json": "{}", domain: `import a from "./a.json" with { type: "json" };`}, nil},
-		{"declaration without code", map[string]string{"src/domain/a.d.ts": "", domain: `import type { a } from "./a.js";`}, nil},
+		{"declaration without code", map[string]string{"src/domain/a.d.ts": "", domain: `import type { a } from "./a.js";`, "src/domain/b.d.mts": "", "src/domain/y.ts": `import type { b } from "./b.mjs";`, "src/domain/c/index.d.ts": "", "src/domain/z.ts": `import type { c } from "./c";`}, nil},
 
 		// Detours.
 		{"alias in tsconfig.json", map[string]string{
@@ -105,6 +106,47 @@ func TestTypeScriptRules(t *testing.T) {
 			"package.json":    strings.Replace(tsPackage, "{", `{"imports": {"#x": {"module-sync": "./src/app/tasks.ts", "types": ["./src/adapters/disk/a.ts"], "default": "./src/domain/task.ts"}},`, 1),
 			"src/domain/x.ts": `import "#x";`,
 		}, []string{"import src/domain/x.ts:1", "import src/domain/x.ts:1"}},
+		{"alias with overlapping patterns", map[string]string{
+			"package.json":        strings.Replace(tsPackage, "{", `{"imports": {"#x/*": "./src/domain/*", "#x/*.ts": "./src/app/*.ts"},`, 1),
+			"src/domain/tasks.ts": "", domain: `import "#x/tasks.ts";`,
+		}, []string{"import src/domain/x.ts:1"}},
+		{"alias in both tsconfig.json and package.json", map[string]string{
+			"package.json":  strings.Replace(tsPackage, "{", `{"imports": {"#x": "./src/domain/task.ts"},`, 1),
+			"tsconfig.json": `{"compilerOptions": {"paths": {"#x": ["./src/app/tasks.ts"]}}}`, domain: `import type { a } from "#x";`,
+		}, []string{"import src/domain/x.ts:1"}},
+		{"project by name, depending on a condition", map[string]string{
+			"package.json": strings.Replace(tsPackage, "{", `{"exports": {"./x": {"module-sync": "./src/app/tasks.ts", "default": "./src/domain/task.ts"}},`, 1),
+			domain:         `import "demo/x";`,
+		}, []string{"import src/domain/x.ts:1"}},
+		{"project by name within a layer", map[string]string{
+			"package.json": strings.Replace(tsPackage, "{", `{"exports": "./src/domain/task.ts",`, 1), domain: `import "demo";`,
+		}, nil},
+		{"tsconfig.json that hides an undeclared package", map[string]string{
+			"tsconfig.json":     `{"compilerOptions": {"paths": {"pino": ["./src/domain/task.ts"]}}}`,
+			"package-lock.json": `{"packages": {"node_modules/pino": {}}}`, domain: `import "pino";`,
+		}, []string{"import src/domain/x.ts:1", "import src/domain/x.ts:1"}},
+		{"package below the name of a module of Node", map[string]string{
+			"package.json": strings.Replace(tsPackage, `"5"`, `"5", "events": "3"`, 1), domain: "import \"events/events.js\";\nimport \"events\";",
+		}, []string{"import src/domain/x.ts:1"}},
+		{"renamed package known from the lock file", map[string]string{
+			"package.json":      strings.Replace(tsPackage, `"5"`, `"5", "web": "https://example.com/web.tgz"`, 1),
+			"package-lock.json": `{"packages": {"node_modules/web": {"name": "fastify"}}}`, "src/adapters/disk/x.ts": `import "web";`,
+		}, []string{"confine src/adapters/disk/x.ts:1"}},
+		{"renamed package known from its installation", map[string]string{
+			"package.json":                  strings.Replace(tsPackage, `"5"`, `"5", "web": "https://example.com/web.tgz"`, 1),
+			"node_modules/web/package.json": `{"name": "fastify"}`, "src/adapters/disk/x.ts": `import "web";`,
+		}, []string{"confine src/adapters/disk/x.ts:1"}},
+		{"key of package.json in capitals", map[string]string{
+			"package.json": strings.Replace(tsPackage, "{", `{"imports": {"#x": "./src/app/tasks.ts"}, "Imports": {"#x": "./src/domain/task.ts"},`, 1), domain: `import "#x";`,
+		}, []string{"import src/domain/x.ts:1"}},
+		{"file beside a directory of the same name", map[string]string{
+			"src/adapters/web.tsx": "", "src/adapters/disk/x.cjs": `require("../web");`, "src/adapters/web/index.js": "",
+		}, []string{"isolate src/adapters/disk/x.cjs:1"}},
+		{"local archive", map[string]string{
+			"package.json": strings.Replace(tsPackage, `"5"`, `"5", "xlsx": "file:vendor/xlsx.tgz"`, 1), web: `import "xlsx";`,
+		}, nil},
+		{"package.json", map[string]string{"src/main/x.ts": `import pkg from "../../package.json" with { type: "json" };`}, nil},
+		{"check for require", map[string]string{"src/adapters/web/x.cjs": `if (typeof require !== "undefined") {}`}, nil},
 		{"alias to a package", map[string]string{
 			"package.json": strings.Replace(tsPackage, "{", `{"imports": {"#web": "fastify"},`, 1), "src/adapters/disk/x.ts": `import "#web";`,
 		}, []string{"confine src/adapters/disk/x.ts:1"}},
