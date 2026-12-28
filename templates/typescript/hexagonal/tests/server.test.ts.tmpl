@@ -1,0 +1,95 @@
+import { describe, expect, it } from "vitest";
+import { newServer } from "../src/adapters/http/server.ts";
+[[- if .Example ]]
+import { newTask, TaskNotFoundError } from "../src/domain/task.ts";
+import type { TaskService } from "../src/ports/tasks.ts";
+
+const tasks: TaskService = {
+  async create(title) {
+    if (title === "break") {
+      throw new Error("secret detail");
+    }
+    return newTask("1", title);
+  },
+  async get(id) {
+    if (id !== "1" && id !== "a b") {
+      throw new TaskNotFoundError();
+    }
+    return newTask(id, "Write docs");
+  },
+};
+[[- end ]]
+
+describe("server", () => {
+  const server = newServer([[ if .Example ]]tasks, [[ end ]]{ log: false });
+
+  it("reports its health", async () => {
+    const response = await server.inject("/healthz");
+    expect(response.statusCode).toBe(204);
+  });
+
+  it("answers unknown paths with an error", async () => {
+    const response = await server.inject("/nope");
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toEqual({ error: "not found" });
+  });
+[[- if .Example ]]
+
+  it.each([
+    [
+      "creates",
+      '{"title":" Write docs "}',
+      201,
+      { id: "1", title: "Write docs" },
+    ],
+    [
+      "refuses an empty title",
+      '{"title":" "}',
+      400,
+      { error: "task title is empty" },
+    ],
+    [
+      "hides internal errors",
+      '{"title":"break"}',
+      500,
+      { error: "internal error" },
+    ],
+  ])("%s", async (_name, payload, status, body) => {
+    const headers = { "content-type": "application/json" };
+    const response = await server.inject({
+      method: "POST",
+      url: "/tasks",
+      headers,
+      payload,
+    });
+    expect(response.statusCode).toBe(status);
+    expect(response.json()).toEqual(body);
+  });
+
+  it.each([
+    ["a missing title", "{}", 400],
+    ["broken JSON", "{", 400],
+    ["a body that is too large", " ".repeat(2 << 20), 413],
+  ])("refuses %s", async (_name, payload, status) => {
+    const headers = { "content-type": "application/json" };
+    const response = await server.inject({
+      method: "POST",
+      url: "/tasks",
+      headers,
+      payload,
+    });
+    expect(response.statusCode).toBe(status);
+    expect(response.json()).toEqual({ error: expect.any(String) });
+  });
+
+  it.each([
+    ["/tasks/1", 200, { id: "1", title: "Write docs" }],
+    ["/tasks/a%20b", 200, { id: "a b", title: "Write docs" }],
+    ["/tasks/2", 404, { error: "task not found" }],
+  ])("gets %s", async (url, status, body) => {
+    const response = await server.inject(url);
+    expect(response.statusCode).toBe(status);
+    expect(response.json()).toEqual(body);
+  });
+[[- end ]]
+});

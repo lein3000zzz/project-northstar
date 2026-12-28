@@ -1119,7 +1119,7 @@ schema: 1
 language: go
 architecture: hexagonal
 guard: full
-templates: 0.1.0
+templates: 0.2.0
 options:
   http: fasthttp
 

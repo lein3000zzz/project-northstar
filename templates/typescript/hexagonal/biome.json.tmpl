@@ -1,0 +1,29 @@
+[[- if ne .Guard "none" -]]
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": { "includes": ["**", "!.northstar", "!**/*.md"] },
+  "formatter": { "indentStyle": "space" },
+  "overrides": [
+    {
+      "includes": ["src/domain/**", "src/ports/**", "src/app/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "fetch": "Call other systems from an adapter.",
+                  "process": "Read settings in src/main and pass them in.",
+                  "WebSocket": "Call other systems from an adapter."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
+[[- end ]]

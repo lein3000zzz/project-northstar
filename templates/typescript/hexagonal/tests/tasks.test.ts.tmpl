@@ -1,0 +1,45 @@
+[[- if .Example -]]
+import { describe, expect, it } from "vitest";
+import { MemoryTasks } from "../src/adapters/memory/tasks.ts";
+import { Tasks } from "../src/app/tasks.ts";
+import {
+  newTask,
+  TaskNotFoundError,
+  TaskTitleEmptyError,
+} from "../src/domain/task.ts";
+
+describe("newTask", () => {
+  it("trims the title", () => {
+    expect(newTask("1", "  Write docs ")).toEqual({
+      id: "1",
+      title: "Write docs",
+    });
+  });
+
+  it("refuses an empty title", () => {
+    expect(() => newTask("1", " \t")).toThrow(TaskTitleEmptyError);
+  });
+});
+
+describe("Tasks", () => {
+  it("finds what it created", async () => {
+    const tasks = new Tasks(new MemoryTasks());
+    const created = await tasks.create("Write docs");
+    expect(await tasks.get(created.id)).toEqual(created);
+  });
+
+  it("rejects an unknown ID", async () => {
+    const tasks = new Tasks(new MemoryTasks());
+    await expect(tasks.get("nope")).rejects.toThrow(TaskNotFoundError);
+  });
+
+  it("passes on storage errors", async () => {
+    const broken = new Error("disk full");
+    const tasks = new Tasks({
+      save: () => Promise.reject(broken),
+      find: () => Promise.reject(broken),
+    });
+    await expect(tasks.create("Write docs")).rejects.toBe(broken);
+  });
+});
+[[- end ]]

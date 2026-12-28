@@ -38,6 +38,15 @@ templates can only produce files: they cannot run anything.
 - `--template-version 0.1.0` uses exactly that version, or fails. A project's
   version is recorded in its `northstar.yaml`.
 
+### Languages
+
+| | Go | TypeScript |
+|---|---|---|
+| Runs on | Go 1.27 | Node.js 22.18, without a build step |
+| HTTP | fasthttp or net/http (`--http`) | Fastify |
+| Style | golangci-lint | Biome |
+| Imports in `make lint` | go-arch-lint, depguard | dependency-cruiser |
+
 ### Rules
 
 The rules live in the project's `northstar.yaml`. After changing them, run
@@ -71,14 +80,14 @@ command exits with 130 when it is cancelled, and with 143 after SIGTERM.
 
 | | Go | TypeScript | Rust |
 |---|---|---|---|
-| Hexagonal | yes | next | next |
+| Hexagonal | yes | yes | next |
 | Vertical slice | planned | planned | planned |
 | Modular monolith | planned | planned | planned |
 | Event-driven | planned | planned | planned |
 
 ## Development
 
-You need Go 1.27 or newer and
+You need Go 1.27 or newer, Node.js for `make e2e`, and
 [golangci-lint](https://golangci-lint.run/docs/welcome/install/) v2.
 
 ```sh

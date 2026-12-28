@@ -1,0 +1,40 @@
+# [[ .Name ]]
+
+A TypeScript HTTP service in a hexagonal architecture. It needs Node.js 22.18 or
+newer, which runs TypeScript without a build step.
+
+```sh
+make run    # listens on :8080, set ADDR to change it
+make test
+[[- if ne .Guard "none" ]]
+make lint
+[[- end ]]
+[[- if eq .Guard "full" ]]
+make check  # is the architecture intact?
+[[- end ]]
+```
+[[- if eq .Guard "full" ]]
+
+`make check` needs
+[northstar](https://github.com/lein3000zzz/project-northstar#install).
+[[- end ]]
+[[- if .Example ]]
+
+```sh
+curl -i localhost:8080/tasks --json '{"title":"Write the first task"}'
+curl -i localhost:8080/tasks/<id>
+```
+[[- end ]]
+
+## Layout
+
+| Path | Holds | May import |
+|---|---|---|
+| `src/domain` | Entities and business rules | nothing else in the project |
+| `src/ports` | Interfaces between the core and the outside | `domain` |
+| `src/app` | Use cases | `domain`, `ports` |
+| `src/adapters` | HTTP, storage, and other outside systems | `domain`, `ports`, `app` |
+| `src/main` | Wiring | everything |
+| `tests` | Tests | everything |
+
+The rules are defined in [`northstar.yaml`](northstar.yaml).

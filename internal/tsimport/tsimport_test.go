@@ -1,0 +1,80 @@
+package tsimport
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+)
+
+func TestFind(t *testing.T) {
+	tests := []struct {
+		name, source string
+		want         []string // "line path", with "?" for a computed path
+	}{
+		{"default", `import a from "a";`, []string{"1 a"}},
+		{"named over lines", "import {\n  a,\n  b as c,\n} from 'x'", []string{"4 x"}},
+		{"namespace", `import * as a from "a"`, []string{"1 a"}},
+		{"default and named", `import a, { b } from "a"`, []string{"1 a"}},
+		{"side effect", `import "a"`, []string{"1 a"}},
+		{"type", `import type { A } from "a"`, []string{"1 a"}},
+		{"inline type", `import { type A } from "a"`, []string{"1 a"}},
+		{"import equals", `import a = require("a")`, []string{"1 a"}},
+		{"attributes", `import a from "a.json" with { type: "json" }`, []string{"1 a.json"}},
+		{"string names", `import { "a-b" as c } from "a"`, []string{"1 a"}},
+		{"named from", `import from from "a"`, []string{"1 a"}},
+		{"no spaces", `import{a}from"a";import"b"`, []string{"1 a", "1 b"}},
+		{"no semicolons", "import a from 'a'\nimport b from 'b'", []string{"1 a", "2 b"}},
+		{"comment inside", `import /* x */ a from /* "y" */ "a"`, []string{"1 a"}},
+
+		{"export all", `export * from "a"`, []string{"1 a"}},
+		{"export all as", `export * as a from "a"`, []string{"1 a"}},
+		{"export named", `export { a } from "a"`, []string{"1 a"}},
+		{"export type", `export type { A } from "a"; export type * from "b"`, []string{"1 a", "1 b"}},
+		{"export local", "export { a }\nconst from = 1, x = \"a\"", nil},
+		{"export type alias", `export type A = { from: "a" }`, nil},
+
+		{"dynamic", `const a = await import("a")`, []string{"1 a"}},
+		{"dynamic with options", `import("a", { with: {} })`, []string{"1 a"}},
+		{"dynamic template", "import(`a`)", []string{"1 a"}},
+		{"import type expression", `let a: import("a").A`, []string{"1 a"}},
+		{"spread", `[...require("a")]`, []string{"1 a"}},
+		{"computed", "import(a); import(`a/${b}`); require('a' + b)", []string{"1 ?", "1 ?", "1 ?"}},
+		{"escaped", `import "\x61\u0062\u{63}"`, []string{"1 abc"}},
+		{"references", "/// <reference path=\"a.ts\" />\n/// <reference types='b' />", []string{"1 ./a.ts", "2 b"}},
+
+		{"not imports", `import.meta.url; x.import("a"); x.require("b"); ({ import: "c" })`, nil},
+		{"in a string", `const a = 'import "a"'`, nil},
+		{"in a comment", "// import 'a'\n/* import 'b' */", nil},
+		{"in a template", "`import 'a' ${import('b')} ${`${require('c')}`} import 'd'`", []string{"1 b", "1 c"}},
+		{"in a regular expression", `const a = /import "a"/; b.replace(/["'/[]/g, ""); import("c")`, []string{"1 c"}},
+		{"after a division", `a = b / c; import("d"); e = f / g`, []string{"1 d"}},
+		{"after an apostrophe in JSX", "<p>Don't</p>\nimport('a')", []string{"2 a"}},
+		{"after objects in a template", "`${ { a: { b: 1 } }.a }`; import('c')", []string{"1 c"}},
+		{"after a line continuation", "const a = 'x\\\ny'\nimport 'b'", []string{"3 b"}},
+		{"after a script header", "#!/usr/bin/env node\nimport 'a'", []string{"2 a"}},
+		{"unfinished", "import {", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []string
+			for _, i := range Find(tt.source) {
+				got = append(got, fmt.Sprintf("%d %s", i.Line, orComputed(i.Path)))
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func orComputed(path string) string {
+	if path == "" {
+		return "?"
+	}
+	return path
+}
+
+func FuzzFind(f *testing.F) {
+	f.Add("import a from 'a'; `${{}}`; /x/")
+	f.Fuzz(func(_ *testing.T, source string) { Find(source) }) // must end, without a panic
+}

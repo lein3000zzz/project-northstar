@@ -54,6 +54,11 @@ func Run(ctx context.Context, root string, m *manifest.Manifest) ([]Violation, e
 		if err != nil {
 			return nil, err
 		}
+	case "typescript":
+		found, err = checkTypeScript(root, m)
+		if err != nil {
+			return nil, err
+		}
 	default:
 		return nil, fmt.Errorf("this version cannot check %q projects", m.Language)
 	}

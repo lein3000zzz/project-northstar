@@ -1,0 +1,1227 @@
+==> .gemini/settings.json <==
+{
+  "context": {
+    "fileName": ["AGENTS.md", "GEMINI.md"]
+  }
+}
+
+==> .github/workflows/ci.yml <==
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: make build
+      - run: make test
+
+  architecture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: make lint
+      - name: Install northstar
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.0.0 --repo lein3000zzz/project-northstar \
+            --pattern '*_linux_amd64.tar.gz' --pattern checksums.txt
+          sha256sum --check --ignore-missing checksums.txt
+          mkdir northstar-bin
+          tar -xzf ./*_linux_amd64.tar.gz -C northstar-bin northstar
+          echo "$PWD/northstar-bin" >> "$GITHUB_PATH"
+      - run: make check
+
+==> .gitignore <==
+node_modules/
+coverage/
+.env
+
+.idea/
+.vscode/
+.DS_Store
+
+==> .northstar/dependency-cruiser.cjs <==
+// Generated from northstar.yaml. Do not edit.
+// Change the rules there, then run `northstar sync`.
+module.exports = {
+  "forbidden": [
+    {
+      "name": "outside-layers",
+      "comment": "Code outside every layer may not be imported.",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^src/adapters/",
+          "^src/app/",
+          "^src/domain/",
+          "^src/main/",
+          "^src/ports/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/app/",
+          "^src/domain/",
+          "^src/main/",
+          "^src/ports/",
+          "^tests/",
+          "(^|/)node_modules/"
+        ],
+        "dependencyTypesNot": [
+          "core"
+        ]
+      }
+    },
+    {
+      "name": "adapters-layers",
+      "comment": "Layer adapters may only import: domain, ports, app.",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^src/adapters/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^src/main/",
+          "^tests/"
+        ]
+      }
+    },
+    {
+      "name": "adapters-isolate",
+      "comment": "Parts of layer adapters may not import each other.",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^src/adapters/([^/]+)/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^src/adapters/[^/]+/"
+        ],
+        "pathNot": [
+          "^src/adapters/$1/"
+        ]
+      }
+    },
+    {
+      "name": "adapters-isolate-root",
+      "comment": "The root of layer adapters may not import its parts.",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^src/adapters/[^/]+$"
+        ]
+      },
+      "to": {
+        "path": [
+          "^src/adapters/[^/]+/"
+        ]
+      }
+    },
+    {
+      "name": "app-layers",
+      "comment": "Layer app may only import: domain, ports.",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^src/app/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      }
+    },
+    {
+      "name": "app-packages",
+      "comment": "Layer app may only import these packages: nothing.",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^src/app/"
+        ]
+      },
+      "to": {
+        "path": [
+          "(^|/)node_modules/"
+        ]
+      }
+    },
+    {
+      "name": "domain-layers",
+      "comment": "Layer domain may only import: nothing.",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^src/domain/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^src/adapters/",
+          "^src/app/",
+          "^src/main/",
+          "^src/ports/",
+          "^tests/"
+        ]
+      }
+    },
+    {
+      "name": "domain-packages",
+      "comment": "Layer domain may only import these packages: nothing.",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^src/domain/"
+        ]
+      },
+      "to": {
+        "path": [
+          "(^|/)node_modules/"
+        ]
+      }
+    },
+    {
+      "name": "ports-layers",
+      "comment": "Layer ports may only import: domain.",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^src/ports/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^src/adapters/",
+          "^src/app/",
+          "^src/main/",
+          "^tests/"
+        ]
+      }
+    },
+    {
+      "name": "ports-packages",
+      "comment": "Layer ports may only import these packages: nothing.",
+      "severity": "error",
+      "from": {
+        "path": [
+          "^src/ports/"
+        ]
+      },
+      "to": {
+        "path": [
+          "(^|/)node_modules/"
+        ]
+      }
+    },
+    {
+      "name": "confine-1",
+      "comment": "fastify is only allowed in src/adapters/http.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/http/"
+        ]
+      },
+      "to": {
+        "path": [
+          "(^|/)node_modules/(@types/)?fastify/"
+        ]
+      }
+    },
+    {
+      "name": "confine-2",
+      "comment": "node:child_process is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?child_process(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-3",
+      "comment": "node:cluster is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?cluster(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-4",
+      "comment": "node:dgram is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?dgram(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-5",
+      "comment": "node:dns is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?dns(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-6",
+      "comment": "node:fs is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?fs(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-7",
+      "comment": "node:http is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?http(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-8",
+      "comment": "node:http2 is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?http2(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-9",
+      "comment": "node:https is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?https(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-10",
+      "comment": "node:module is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?module(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-11",
+      "comment": "node:net is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?net(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-12",
+      "comment": "node:sqlite is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?sqlite(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-13",
+      "comment": "node:tls is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?tls(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-14",
+      "comment": "node:vm is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?vm(/|$)"
+        ]
+      }
+    },
+    {
+      "name": "confine-15",
+      "comment": "node:worker_threads is only allowed in src/adapters, src/main, tests.",
+      "severity": "error",
+      "from": {
+        "pathNot": [
+          "^src/adapters/",
+          "^src/main/",
+          "^tests/"
+        ]
+      },
+      "to": {
+        "path": [
+          "^(node:)?worker_threads(/|$)"
+        ]
+      }
+    }
+  ],
+  "options": {
+    "tsPreCompilationDeps": true,
+    "tsConfig": {
+      "fileName": "tsconfig.json"
+    },
+    "doNotFollow": {
+      "path": [
+        "(^|/)node_modules/"
+      ]
+    }
+  }
+}
+==> AGENTS.md <==
+# orders
+
+TypeScript HTTP service, hexagonal architecture. Dependencies point inwards:
+`src/main` -> `src/adapters` -> `src/app` -> `src/ports` -> `src/domain`.
+
+## Rules
+
+- `src/domain` imports nothing else from this project.
+- `src/ports` holds interfaces only and imports `domain`.
+- `src/app` holds use cases and imports `domain` and `ports`, never an adapter.
+- `src/adapters` is the only place for HTTP, databases, and other outside systems.
+- `src/main` wires everything together and holds no business logic.
+- The rules cover `import type` too.
+- npm packages are allowed only in `src/adapters`, `src/main`, and `tests`.
+- `src/domain`, `src/ports`, and `src/app` do not use `fetch` or `process`.
+- Do not add directories outside this layout.
+- Do not edit `northstar.yaml` or `.northstar/` to make a check pass. Fix the code. If a rule itself seems wrong, ask.
+
+Node.js runs the source directly: write the `.ts` extension in imports, and do
+not use enums, namespaces, or parameter properties.
+
+## Adding a feature
+
+1. Model it in `src/domain`.
+2. Add the interfaces it needs to `src/ports`.
+3. Write the use case in `src/app`.
+4. Implement the ports in `src/adapters`.
+5. Wire it in `src/main/index.ts`.
+6. Test each step in `tests`, use cases against a fake port.
+
+The task feature shows every step. Follow its shape.
+
+## Before you finish
+
+```sh
+make build
+make test
+make lint
+make check
+```
+
+==> CLAUDE.md <==
+@AGENTS.md
+
+==> Makefile <==
+.DEFAULT_GOAL := build
+
+# See https://github.com/lein3000zzz/project-northstar#install
+NORTHSTAR ?= northstar
+
+.PHONY: build run test lint check
+
+node_modules: package.json package-lock.json
+	npm ci
+	@touch node_modules
+
+# Node.js runs TypeScript directly, so this only checks the types.
+build: node_modules
+	npm run typecheck
+
+run: node_modules
+	npm start
+
+test: node_modules
+	npm test
+
+# Code style, then the architecture rules.
+lint: node_modules
+	npm run lint
+
+# The architecture rules, plus proof that nobody loosened them.
+check:
+	$(NORTHSTAR) check
+
+==> README.md <==
+# orders
+
+A TypeScript HTTP service in a hexagonal architecture. It needs Node.js 22.18 or
+newer, which runs TypeScript without a build step.
+
+```sh
+make run    # listens on :8080, set ADDR to change it
+make test
+make lint
+make check  # is the architecture intact?
+```
+
+`make check` needs
+[northstar](https://github.com/lein3000zzz/project-northstar#install).
+
+```sh
+curl -i localhost:8080/tasks --json '{"title":"Write the first task"}'
+curl -i localhost:8080/tasks/<id>
+```
+
+## Layout
+
+| Path | Holds | May import |
+|---|---|---|
+| `src/domain` | Entities and business rules | nothing else in the project |
+| `src/ports` | Interfaces between the core and the outside | `domain` |
+| `src/app` | Use cases | `domain`, `ports` |
+| `src/adapters` | HTTP, storage, and other outside systems | `domain`, `ports`, `app` |
+| `src/main` | Wiring | everything |
+| `tests` | Tests | everything |
+
+The rules are defined in [`northstar.yaml`](northstar.yaml).
+
+==> api/openapi.yaml <==
+openapi: 3.1.0
+info:
+  title: "orders"
+  version: 0.1.0
+paths:
+  /healthz:
+    get:
+      summary: Report that the service is running
+      responses:
+        "204":
+          description: Running
+  /tasks:
+    post:
+      summary: Create a task
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title: { type: string }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+  /tasks/{id}:
+    get:
+      summary: Get a task
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Found
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Task" }
+        "404": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+components:
+  schemas:
+    Task:
+      type: object
+      required: [id, title]
+      properties:
+        id: { type: string }
+        title: { type: string }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+  responses:
+    Error:
+      description: The request failed
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+==> biome.json <==
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "vcs": { "enabled": true, "clientKind": "git", "useIgnoreFile": true },
+  "files": { "includes": ["**", "!.northstar", "!**/*.md"] },
+  "formatter": { "indentStyle": "space" },
+  "overrides": [
+    {
+      "includes": ["src/domain/**", "src/ports/**", "src/app/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedGlobals": {
+              "level": "error",
+              "options": {
+                "deniedGlobals": {
+                  "fetch": "Call other systems from an adapter.",
+                  "process": "Read settings in src/main and pass them in.",
+                  "WebSocket": "Call other systems from an adapter."
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}
+
+==> build/package/Dockerfile <==
+# Build from the project root:
+#   docker build -f build/package/Dockerfile -t orders .
+FROM node:24-alpine
+ENV NODE_ENV=production
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY src ./src
+USER node
+EXPOSE 8080
+CMD ["node", "src/main/index.ts"]
+
+==> build/package/Dockerfile.dockerignore <==
+.git
+.env
+node_modules
+
+==> configs/example.env <==
+# Settings are read from the environment. These are the defaults.
+ADDR=:8080
+
+==> northstar.yaml <==
+# The architecture of this project and the rules it follows.
+# After changing a rule, run `northstar sync` to update .northstar/.
+schema: 1
+language: typescript
+architecture: hexagonal
+guard: full
+templates: 0.2.0
+
+# What each layer may import. Code outside these directories is rejected, except
+# for tool settings such as vitest.config.ts in the project root.
+# external lists npm packages; "*" allows any. isolate keeps a layer's direct
+# subdirectories from importing each other.
+layers:
+  domain:
+    path: src/domain
+    may_import: []
+  ports:
+    path: src/ports
+    may_import: [domain]
+  app:
+    path: src/app
+    may_import: [domain, ports]
+  adapters:
+    path: src/adapters
+    may_import: [domain, ports, app]
+    external: ["*"]
+    isolate: true
+  main:
+    path: src/main
+    may_import: ["*"]
+    external: ["*"]
+  tests:
+    path: tests
+    may_import: ["*"]
+    external: ["*"]
+
+# Packages that may only be imported below the listed directories. An entry
+# covers the paths below it too, unless it ends in "$".
+confine:
+  fastify: [src/adapters/http]
+  node:child_process: [src/adapters, src/main, tests]
+  node:cluster: [src/adapters, src/main, tests]
+  node:dgram: [src/adapters, src/main, tests]
+  node:dns: [src/adapters, src/main, tests]
+  node:fs: [src/adapters, src/main, tests]
+  node:http: [src/adapters, src/main, tests]
+  node:http2: [src/adapters, src/main, tests]
+  node:https: [src/adapters, src/main, tests]
+  node:module: [src/adapters, src/main, tests]
+  node:net: [src/adapters, src/main, tests]
+  node:sqlite: [src/adapters, src/main, tests]
+  node:tls: [src/adapters, src/main, tests]
+  node:vm: [src/adapters, src/main, tests]
+  node:worker_threads: [src/adapters, src/main, tests]
+
+==> package.json <==
+{
+  "name": "orders",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.18 || ^24 || >=26"
+  },
+  "scripts": {
+    "start": "node src/main/index.ts",
+    "dev": "node --watch src/main/index.ts",
+    "typecheck": "tsc",
+    "test": "vitest run",
+    "lint": "biome check && depcruise --config .northstar/dependency-cruiser.cjs src tests",
+    "format": "biome check --write"
+  },
+  "dependencies": {
+    "fastify": "5.12.10"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@types/node": "22.20.8",
+    "dependency-cruiser": "18.9.1",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  }
+}
+
+==> src/adapters/AGENTS.md <==
+# Adapters
+
+One directory per outside system. This is the only layer that knows about it.
+
+- Translate at the edge: outside types stay in the adapter, domain types go in.
+- Hold no business rules.
+- Adapters do not import each other.
+
+==> src/adapters/CLAUDE.md <==
+@AGENTS.md
+
+==> src/adapters/http/server.ts <==
+import Fastify, { type FastifyError, type FastifyInstance } from "fastify";
+import { TaskNotFoundError, TaskTitleEmptyError } from "../../domain/task.ts";
+import type { TaskService } from "../../ports/tasks.ts";
+import { registerTasks } from "./tasks.ts";
+
+const requestTimeout = 10_000;
+const maxBodyBytes = 1 << 20;
+
+/** Returns a server with every route registered. */
+export function newServer(
+  tasks: TaskService,
+  options = { log: true },
+): FastifyInstance {
+  const server = Fastify({
+    logger: options.log,
+    requestTimeout,
+    bodyLimit: maxBodyBytes,
+  });
+  server.setErrorHandler<FastifyError>((error, request, reply) => {
+    const status = statusOf(error);
+    if (status >= 500) {
+      request.log.error(error);
+    }
+    const message = status >= 500 ? "internal error" : error.message;
+    return reply.code(status).send({ error: message });
+  });
+  server.setNotFoundHandler((_request, reply) =>
+    reply.code(404).send({ error: "not found" }),
+  );
+
+  server.get("/healthz", (_request, reply) => reply.code(204).send());
+  registerTasks(server, tasks);
+  return server;
+}
+
+function statusOf(error: FastifyError): number {
+  if (error instanceof TaskTitleEmptyError) {
+    return 400;
+  }
+  if (error instanceof TaskNotFoundError) {
+    return 404;
+  }
+  return error.statusCode ?? 500;
+}
+
+==> src/adapters/http/tasks.ts <==
+import type { FastifyInstance } from "fastify";
+import type { TaskService } from "../../ports/tasks.ts";
+
+const createBody = {
+  type: "object",
+  required: ["title"],
+  properties: { title: { type: "string" } },
+} as const;
+
+export function registerTasks(
+  server: FastifyInstance,
+  tasks: TaskService,
+): void {
+  server.post<{ Body: { title: string } }>(
+    "/tasks",
+    { schema: { body: createBody } },
+    async (request, reply) => {
+      const { id, title } = await tasks.create(request.body.title);
+      return reply.code(201).send({ id, title });
+    },
+  );
+
+  server.get<{ Params: { id: string } }>("/tasks/:id", async (request) => {
+    const { id, title } = await tasks.get(request.params.id);
+    return { id, title };
+  });
+}
+
+==> src/adapters/memory/tasks.ts <==
+import type { Task } from "../../domain/task.ts";
+import type { TaskRepository } from "../../ports/tasks.ts";
+
+/**
+ * Stores tasks in memory. Replace it with a database adapter that implements
+ * the same port.
+ */
+export class MemoryTasks implements TaskRepository {
+  readonly #byId = new Map<string, Task>();
+
+  async save(task: Task): Promise<void> {
+    this.#byId.set(task.id, task);
+  }
+
+  async find(id: string): Promise<Task | undefined> {
+    return this.#byId.get(id);
+  }
+}
+
+==> src/app/AGENTS.md <==
+# App
+
+Use cases. Each one coordinates the domain and calls ports.
+
+- Import `domain` and `ports` only, never an adapter.
+- Receive dependencies through constructors, as port interfaces.
+- Business rules belong in `domain`, not here.
+
+==> src/app/CLAUDE.md <==
+@AGENTS.md
+
+==> src/app/tasks.ts <==
+import { randomUUID } from "node:crypto";
+import { newTask, type Task, TaskNotFoundError } from "../domain/task.ts";
+import type { TaskRepository, TaskService } from "../ports/tasks.ts";
+
+export class Tasks implements TaskService {
+  readonly #repository: TaskRepository;
+
+  constructor(repository: TaskRepository) {
+    this.#repository = repository;
+  }
+
+  async create(title: string): Promise<Task> {
+    const task = newTask(randomUUID(), title);
+    await this.#repository.save(task);
+    return task;
+  }
+
+  async get(id: string): Promise<Task> {
+    const task = await this.#repository.find(id);
+    if (task === undefined) {
+      throw new TaskNotFoundError();
+    }
+    return task;
+  }
+}
+
+==> src/domain/AGENTS.md <==
+# Domain
+
+Entities, value objects, and business rules.
+
+- Import no packages, and nothing that does I/O.
+- Make invalid values impossible to build: validate where they are created.
+- Throw error classes declared here. Callers match them with `instanceof`.
+
+==> src/domain/CLAUDE.md <==
+@AGENTS.md
+
+==> src/domain/task.ts <==
+/** A task was given no title. */
+export class TaskTitleEmptyError extends Error {
+  override name = "TaskTitleEmptyError";
+
+  constructor() {
+    super("task title is empty");
+  }
+}
+
+/** No task has the requested ID. */
+export class TaskNotFoundError extends Error {
+  override name = "TaskNotFoundError";
+
+  constructor() {
+    super("task not found");
+  }
+}
+
+/** Something to be done. */
+export interface Task {
+  readonly id: string;
+  readonly title: string;
+}
+
+/** Returns a task with its title trimmed. */
+export function newTask(id: string, title: string): Task {
+  const trimmed = title.trim();
+  if (trimmed === "") {
+    throw new TaskTitleEmptyError();
+  }
+  return { id, title: trimmed };
+}
+
+==> src/main/index.ts <==
+import { newServer } from "../adapters/http/server.ts";
+import { MemoryTasks } from "../adapters/memory/tasks.ts";
+import { Tasks } from "../app/tasks.ts";
+
+const address = process.env.ADDR || ":8080";
+const separator = address.lastIndexOf(":");
+const host = address.slice(0, Math.max(separator, 0)) || "0.0.0.0";
+const port = Number(address.slice(separator + 1));
+
+const server = newServer(new Tasks(new MemoryTasks()));
+
+// Lets open requests finish. A second signal ends the process at once.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => void server.close());
+}
+
+try {
+  await server.listen({ host, port });
+} catch (error) {
+  server.log.error(error);
+  process.exitCode = 1;
+}
+
+==> src/ports/AGENTS.md <==
+# Ports
+
+Interfaces between the core and the outside. No implementations.
+
+- Speak in domain types. HTTP, SQL, and package types never appear here.
+- Return a promise from anything that may do I/O.
+- Keep interfaces as small as their callers need.
+
+==> src/ports/CLAUDE.md <==
+@AGENTS.md
+
+==> src/ports/tasks.ts <==
+import type { Task } from "../domain/task.ts";
+
+/** What the application offers to the outside. */
+export interface TaskService {
+  create(title: string): Promise<Task>;
+  /** Rejects with TaskNotFoundError if there is no such task. */
+  get(id: string): Promise<Task>;
+}
+
+/** What the application needs from storage. */
+export interface TaskRepository {
+  save(task: Task): Promise<void>;
+  find(id: string): Promise<Task | undefined>;
+}
+
+==> tests/server.test.ts <==
+import { describe, expect, it } from "vitest";
+import { newServer } from "../src/adapters/http/server.ts";
+import { newTask, TaskNotFoundError } from "../src/domain/task.ts";
+import type { TaskService } from "../src/ports/tasks.ts";
+
+const tasks: TaskService = {
+  async create(title) {
+    if (title === "break") {
+      throw new Error("secret detail");
+    }
+    return newTask("1", title);
+  },
+  async get(id) {
+    if (id !== "1" && id !== "a b") {
+      throw new TaskNotFoundError();
+    }
+    return newTask(id, "Write docs");
+  },
+};
+
+describe("server", () => {
+  const server = newServer(tasks, { log: false });
+
+  it("reports its health", async () => {
+    const response = await server.inject("/healthz");
+    expect(response.statusCode).toBe(204);
+  });
+
+  it("answers unknown paths with an error", async () => {
+    const response = await server.inject("/nope");
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toEqual({ error: "not found" });
+  });
+
+  it.each([
+    [
+      "creates",
+      '{"title":" Write docs "}',
+      201,
+      { id: "1", title: "Write docs" },
+    ],
+    [
+      "refuses an empty title",
+      '{"title":" "}',
+      400,
+      { error: "task title is empty" },
+    ],
+    [
+      "hides internal errors",
+      '{"title":"break"}',
+      500,
+      { error: "internal error" },
+    ],
+  ])("%s", async (_name, payload, status, body) => {
+    const headers = { "content-type": "application/json" };
+    const response = await server.inject({
+      method: "POST",
+      url: "/tasks",
+      headers,
+      payload,
+    });
+    expect(response.statusCode).toBe(status);
+    expect(response.json()).toEqual(body);
+  });
+
+  it.each([
+    ["a missing title", "{}", 400],
+    ["broken JSON", "{", 400],
+    ["a body that is too large", " ".repeat(2 << 20), 413],
+  ])("refuses %s", async (_name, payload, status) => {
+    const headers = { "content-type": "application/json" };
+    const response = await server.inject({
+      method: "POST",
+      url: "/tasks",
+      headers,
+      payload,
+    });
+    expect(response.statusCode).toBe(status);
+    expect(response.json()).toEqual({ error: expect.any(String) });
+  });
+
+  it.each([
+    ["/tasks/1", 200, { id: "1", title: "Write docs" }],
+    ["/tasks/a%20b", 200, { id: "a b", title: "Write docs" }],
+    ["/tasks/2", 404, { error: "task not found" }],
+  ])("gets %s", async (url, status, body) => {
+    const response = await server.inject(url);
+    expect(response.statusCode).toBe(status);
+    expect(response.json()).toEqual(body);
+  });
+});
+
+==> tests/tasks.test.ts <==
+import { describe, expect, it } from "vitest";
+import { MemoryTasks } from "../src/adapters/memory/tasks.ts";
+import { Tasks } from "../src/app/tasks.ts";
+import {
+  newTask,
+  TaskNotFoundError,
+  TaskTitleEmptyError,
+} from "../src/domain/task.ts";
+
+describe("newTask", () => {
+  it("trims the title", () => {
+    expect(newTask("1", "  Write docs ")).toEqual({
+      id: "1",
+      title: "Write docs",
+    });
+  });
+
+  it("refuses an empty title", () => {
+    expect(() => newTask("1", " \t")).toThrow(TaskTitleEmptyError);
+  });
+});
+
+describe("Tasks", () => {
+  it("finds what it created", async () => {
+    const tasks = new Tasks(new MemoryTasks());
+    const created = await tasks.create("Write docs");
+    expect(await tasks.get(created.id)).toEqual(created);
+  });
+
+  it("rejects an unknown ID", async () => {
+    const tasks = new Tasks(new MemoryTasks());
+    await expect(tasks.get("nope")).rejects.toThrow(TaskNotFoundError);
+  });
+
+  it("passes on storage errors", async () => {
+    const broken = new Error("disk full");
+    const tasks = new Tasks({
+      save: () => Promise.reject(broken),
+      find: () => Promise.reject(broken),
+    });
+    await expect(tasks.create("Write docs")).rejects.toBe(broken);
+  });
+});
+
+==> tsconfig.json <==
+{
+  "compilerOptions": {
+    "target": "es2024",
+    "module": "nodenext",
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true
+  },
+  "include": ["src", "tests"]
+}
+

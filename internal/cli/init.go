@@ -57,14 +57,14 @@ func newInit(env environment) *cobra.Command {
 			"It uses the newest published templates that this version understands, or the\n" +
 			"built-in ones if there are none or they cannot be reached.",
 		Example: "  northstar init orders --lang go --arch hexagonal --module github.com/you/orders\n" +
-			"  northstar init orders --lang go --arch hexagonal --module github.com/you/orders --agents",
+			"  northstar init orders --lang typescript --arch hexagonal --agents",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runInit(cmd, env, args, flags)
 		},
 	}
 	f := cmd.Flags()
-	f.StringVarP(&flags.language, "lang", "l", "", "language: go")
+	f.StringVarP(&flags.language, "lang", "l", "", "language: "+strings.Join(manifest.Languages(), " or "))
 	f.StringVarP(&flags.architecture, "arch", "a", "", "architecture: hexagonal")
 	f.StringVarP(&flags.name, "name", "n", "", "project name (default: the directory's name)")
 	f.StringVarP(&flags.module, "module", "m", "", "Go module path, such as github.com/you/orders")

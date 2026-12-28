@@ -25,6 +25,8 @@ func request() scaffold.Request {
 	}
 }
 
+func typeScript(r *scaffold.Request) { r.Language, r.Module = "typescript", "" }
+
 func generate(t *testing.T, req scaffold.Request) *scaffold.Project {
 	t.Helper()
 	b, err := bundle.Open(templates.FS)
@@ -49,6 +51,14 @@ func TestSnapshots(t *testing.T) {
 		"go-hexagonal-minimal": func(r *scaffold.Request) {
 			r.Guard, r.Example = manifest.GuardNone, false
 		},
+		"typescript-hexagonal": func(r *scaffold.Request) {
+			typeScript(r)
+			r.AgentRules, r.Agents, r.Docker = true, scaffold.Agents(), true
+		},
+		"typescript-hexagonal-minimal": func(r *scaffold.Request) {
+			typeScript(r)
+			r.Guard, r.Example = manifest.GuardNone, false
+		},
 	}
 	for name, change := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -58,6 +68,9 @@ func TestSnapshots(t *testing.T) {
 
 			var got strings.Builder
 			for _, file := range project.Paths() {
+				if file == "package-lock.json" {
+					continue // long, and written by npm
+				}
 				got.WriteString("==> " + file + " <==\n" + string(project.Files[file]) + "\n")
 			}
 			path := filepath.Join("testdata", name+".txt")
@@ -133,7 +146,8 @@ func TestGenerateRejects(t *testing.T) {
 		{"vendor in module", func(r *scaffold.Request) { r.Module = "example.com/vendor/x" }, "special meaning"},
 		{"no module", func(r *scaffold.Request) { r.Module = "" }, "--module"},
 		{"bad module", func(r *scaffold.Request) { r.Module = "orders" }, "missing dot"},
-		{"unknown language", func(r *scaffold.Request) { r.Language = "cobol" }, "choose one of: go"},
+		{"unknown language", func(r *scaffold.Request) { r.Language = "cobol" }, "choose one of: go, typescript"},
+		{"module for TypeScript", func(r *scaffold.Request) { r.Language = "typescript" }, "--module is not available"},
 		{"unknown architecture", func(r *scaffold.Request) { r.Architecture = "mud" }, "choose one of: hexagonal"},
 		{"unknown guard", func(r *scaffold.Request) { r.Guard = "strict" }, "none, lint, full"},
 		{"unknown option value", func(r *scaffold.Request) { r.Options = map[string]string{"http": "gin"} }, "fasthttp, nethttp"},
@@ -221,7 +235,7 @@ func filesIn(t *testing.T, dir string) []string {
 }
 
 func TestGenerateRejectsBundleThatIgnoresTheRequest(t *testing.T) {
-	const catalog = "schema: 1\nversion: 1.0.0\nlanguages: {go: {title: Go, architectures: {hexagonal: x}}}\n"
+	const catalog = "schema: 2\nversion: 1.0.0\nlanguages: {go: {title: Go, architectures: {hexagonal: x}}}\n"
 	const loose = "schema: 1\nlanguage: go\narchitecture: hexagonal\nguard: none\ntemplates: 1.0.0\n" +
 		"layers: {cmd: {path: cmd, may_import: []}}\n"
 	b, err := bundle.Open(fstest.MapFS{

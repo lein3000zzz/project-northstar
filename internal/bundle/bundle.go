@@ -22,11 +22,13 @@ import (
 	"unicode"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/lein3000zzz/project-northstar/internal/manifest"
 )
 
 const (
 	// Schema is the bundle format this build understands.
-	Schema = 1
+	Schema = 2
 
 	catalogFile = "bundle.yaml"
 	sharedDir   = "_shared"
@@ -112,6 +114,11 @@ func Open(files fs.FS) (*Bundle, error) {
 	if err := dec.Decode(&b.Catalog); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", catalogFile, err)
 	}
+	// A newer tool may check languages that this one cannot. Leaving them out
+	// keeps the rest of the bundle usable.
+	maps.DeleteFunc(b.Catalog.Languages, func(name string, _ Language) bool {
+		return !slices.Contains(manifest.Languages(), name)
+	})
 	if err := b.Catalog.validate(); err != nil {
 		return nil, fmt.Errorf("invalid %s: %w", catalogFile, err)
 	}

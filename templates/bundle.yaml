@@ -1,5 +1,5 @@
-schema: 1
-version: 0.1.0
+schema: 2
+version: 0.2.0
 languages:
   go:
     title: Go
@@ -10,3 +10,7 @@ languages:
         title: HTTP library
         default: fasthttp
         values: [fasthttp, nethttp]
+  typescript:
+    title: TypeScript
+    architectures:
+      hexagonal: Domain in the middle, ports around it, adapters outside

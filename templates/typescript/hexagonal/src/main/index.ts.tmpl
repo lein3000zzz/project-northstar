@@ -1,0 +1,24 @@
+import { newServer } from "../adapters/http/server.ts";
+[[- if .Example ]]
+import { MemoryTasks } from "../adapters/memory/tasks.ts";
+import { Tasks } from "../app/tasks.ts";
+[[- end ]]
+
+const address = process.env.ADDR || ":8080";
+const separator = address.lastIndexOf(":");
+const host = address.slice(0, Math.max(separator, 0)) || "0.0.0.0";
+const port = Number(address.slice(separator + 1));
+
+const server = newServer([[ if .Example ]]new Tasks(new MemoryTasks())[[ end ]]);
+
+// Lets open requests finish. A second signal ends the process at once.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => void server.close());
+}
+
+try {
+  await server.listen({ host, port });
+} catch (error) {
+  server.log.error(error);
+  process.exitCode = 1;
+}

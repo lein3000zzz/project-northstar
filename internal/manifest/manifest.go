@@ -40,6 +40,9 @@ const (
 	GuardFull Guard = "full"
 )
 
+// Languages lists the languages whose projects this build can check.
+func Languages() []string { return []string{"go", "typescript"} }
+
 // Guards lists every guard level.
 func Guards() []string {
 	return []string{string(GuardNone), string(GuardLint), string(GuardFull)}

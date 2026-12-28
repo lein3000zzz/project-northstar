@@ -1,0 +1,48 @@
+# [[ .Name ]]
+
+TypeScript HTTP service, hexagonal architecture. Dependencies point inwards:
+`src/main` -> `src/adapters` -> `src/app` -> `src/ports` -> `src/domain`.
+
+## Rules
+
+- `src/domain` imports nothing else from this project.
+- `src/ports` holds interfaces only and imports `domain`.
+- `src/app` holds use cases and imports `domain` and `ports`, never an adapter.
+- `src/adapters` is the only place for HTTP, databases, and other outside systems.
+- `src/main` wires everything together and holds no business logic.
+- The rules cover `import type` too.
+- npm packages are allowed only in `src/adapters`, `src/main`, and `tests`.
+- `src/domain`, `src/ports`, and `src/app` do not use `fetch` or `process`.
+- Do not add directories outside this layout.
+[[- if ne .Guard "none" ]]
+- Do not edit `northstar.yaml` or `.northstar/` to make a check pass. Fix the code. If a rule itself seems wrong, ask.
+[[- end ]]
+
+Node.js runs the source directly: write the `.ts` extension in imports, and do
+not use enums, namespaces, or parameter properties.
+
+## Adding a feature
+
+1. Model it in `src/domain`.
+2. Add the interfaces it needs to `src/ports`.
+3. Write the use case in `src/app`.
+4. Implement the ports in `src/adapters`.
+5. Wire it in `src/main/index.ts`.
+6. Test each step in `tests`, use cases against a fake port.
+[[- if .Example ]]
+
+The task feature shows every step. Follow its shape.
+[[- end ]]
+
+## Before you finish
+
+```sh
+make build
+make test
+[[- if ne .Guard "none" ]]
+make lint
+[[- end ]]
+[[- if eq .Guard "full" ]]
+make check
+[[- end ]]
+```
