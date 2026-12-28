@@ -11,7 +11,7 @@ Rust HTTP service, hexagonal architecture. Dependencies point inwards:
 - `crates/adapters` is the only place for HTTP, databases, and other outside systems.
 - `crates/main` wires everything together and holds no business logic.
 - Third-party crates belong in `crates/adapters` and `crates/main`. The few that inner layers may use are listed in `northstar.yaml`.
-- Inner layers do not use `std::fs`, `std::env`, `std::process`, or sockets.
+- Inner layers do not use `std::fs`, `std::env`, `std::process`, or sockets, nor methods that do, such as `Path::exists`.
 - Do not pull in files with `#[path]` or `include!`. Depend on the crate.
 - Do not add crates outside this layout.
 [[- if ne .Guard "none" ]]

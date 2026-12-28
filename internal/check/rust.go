@@ -26,8 +26,9 @@ func isRust(file string) bool { return strings.EqualFold(path.Ext(file), ".rs") 
 
 // cargoMetadata is the part of Cargo's description of a workspace that we use.
 type cargoMetadata struct {
-	Packages []cargoPackage `json:"packages"`
-	Target   string         `json:"target_directory"`
+	Packages  []cargoPackage `json:"packages"`
+	Target    string         `json:"target_directory"`
+	Workspace string         `json:"workspace_root"`
 }
 
 type cargoPackage struct {
@@ -39,7 +40,8 @@ type cargoPackage struct {
 		Path string `json:"path"`
 	} `json:"dependencies"`
 	Targets []struct {
-		Source string `json:"src_path"`
+		Kind   []string `json:"kind"`
+		Source string   `json:"src_path"`
 	} `json:"targets"`
 }
 
@@ -50,6 +52,7 @@ type rustProject struct {
 	root       string
 	target     string          // the build directory
 	crates     map[string]bool // directories of the workspace's crates
+	names      map[string]bool // their names
 	violations []Violation
 }
 
@@ -58,18 +61,19 @@ func checkRust(ctx context.Context, root string, m *manifest.Manifest) ([]Violat
 	if err != nil {
 		return nil, err
 	}
-	p := rustProject{rules: rules{m}, root: root, crates: map[string]bool{}}
+	p := rustProject{rules: rules{m}, root: asCargoSees(root, metadata), crates: map[string]bool{}, names: map[string]bool{}}
 	p.target, _ = p.relative(metadata.Target)
 	for _, crate := range metadata.Packages {
 		if dir, inside := p.relative(filepath.Dir(crate.Manifest)); inside {
 			p.crates[dir] = true
+			p.names[crate.Name] = true
 		}
 	}
 	used := map[string]bool{}
 	for _, crate := range metadata.Packages {
 		p.checkCrate(crate, used)
 	}
-	if err := p.checkReplacements(); err != nil {
+	if err := p.checkSettings(metadata.Workspace); err != nil {
 		return nil, err
 	}
 	for _, entry := range slices.Sorted(maps.Keys(m.Confine)) {
@@ -85,6 +89,26 @@ func checkRust(ctx context.Context, root string, m *manifest.Manifest) ([]Violat
 		return nil, fmt.Errorf("there are no Rust files in %s", root)
 	}
 	return p.violations, nil
+}
+
+// asCargoSees returns root as it is spelled in Cargo's paths. Where file names
+// ignore case, the user may have spelled it in another way.
+func asCargoSees(root string, metadata cargoMetadata) string {
+	want, err := os.Stat(root)
+	if err != nil {
+		return root
+	}
+	for _, crate := range metadata.Packages {
+		for dir := filepath.Dir(crate.Manifest); ; dir = filepath.Dir(dir) {
+			if info, err := os.Stat(dir); err == nil && os.SameFile(info, want) {
+				return dir
+			}
+			if dir == filepath.Dir(dir) {
+				break
+			}
+		}
+	}
+	return root
 }
 
 func readCargo(ctx context.Context, root string) (metadata cargoMetadata, err error) {
@@ -131,6 +155,11 @@ func (p *rustProject) checkCrate(crate cargoPackage, used map[string]bool) {
 	for _, target := range crate.Targets {
 		if source, ok := p.relative(target.Source); !ok || !within(dir, source) && dir != "." {
 			report(RuleLayout, "crate %s takes code from outside its own directory", crate.Name)
+		} else if path.Ext(source) != ".rs" {
+			report(RuleLayout, "%s is not checked because of its name; end it in .rs", source)
+		}
+		if slices.Contains(target.Kind, "proc-macro") && p.isRestricted(file) {
+			report(RuleLayout, "crate %s writes code that this check cannot see; keep procedural macros in a layer without limits on std", crate.Name)
 		}
 	}
 	for _, dependency := range crate.Dependencies {
@@ -145,6 +174,10 @@ func (p *rustProject) checkCrate(crate cargoPackage, used map[string]bool) {
 			}
 			continue
 		}
+		if p.names[dependency.Name] {
+			report(RuleImport, "%s is a crate of this project; depend on it by path, so that its layer is known", dependency.Name)
+			continue
+		}
 		used[dependency.Name] = true
 		p.confined(file, dependency.Name, report)
 		forTests := dependency.Kind == "dev" && slices.ContainsFunc(p.manifest.Layers[layer].TestExternal,
@@ -155,42 +188,123 @@ func (p *rustProject) checkCrate(crate cargoPackage, used map[string]bool) {
 	}
 }
 
-// checkReplacements reports settings that swap a third-party crate for code of
-// this project, which would then not count as such.
-func (p *rustProject) checkReplacements() error {
-	for _, file := range []string{cargoFile, ".cargo/config.toml", ".cargo/config"} {
-		var settings struct {
-			Patch   map[string]map[string]any `toml:"patch"`
-			Replace map[string]any            `toml:"replace"`
-			Paths   []string                  `toml:"paths"`
+// isRestricted reports whether part of the standard library is off limits for a
+// file.
+func (p *rustProject) isRestricted(file string) bool {
+	for entry, dirs := range p.manifest.Confine {
+		if isStd(entry) && !slices.ContainsFunc(dirs, func(dir string) bool { return within(dir, file) }) {
+			return true
 		}
-		data, err := os.ReadFile(filepath.Join(p.root, filepath.FromSlash(file))) // #nosec G304 -- fixed names in the user's project
+	}
+	return false
+}
+
+// cargoSettings is the part of Cargo.toml and of Cargo's configuration that can
+// change what a dependency is.
+type cargoSettings struct {
+	Patch   map[string]map[string]any `toml:"patch"`
+	Replace map[string]any            `toml:"replace"`
+	Paths   []string                  `toml:"paths"`
+	Env     map[string]any            `toml:"env"`
+	Include any                       `toml:"include"`
+}
+
+// checkSettings reports settings that swap a third-party crate for code of this
+// project, which would then not count as such. They can also be in directories
+// above, up to the root of the workspace.
+func (p *rustProject) checkSettings(workspace string) error {
+	files := []string{filepath.Join(workspace, cargoFile)}
+	for dir := p.root; ; dir = filepath.Dir(dir) {
+		files = append(files, filepath.Join(dir, ".cargo", "config.toml"), filepath.Join(dir, ".cargo", "config"))
+		if dir == filepath.Clean(workspace) || dir == filepath.Dir(dir) {
+			break
+		}
+	}
+	seen := map[string]bool{}
+	for len(files) > 0 {
+		file := files[0]
+		files = files[1:]
+		if seen[file] {
+			continue
+		}
+		seen[file] = true
+		data, err := os.ReadFile(file) // #nosec G304 -- settings of the user's project
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
 			return err
 		}
+		var settings cargoSettings
 		if err := toml.Unmarshal(data, &settings); err != nil {
 			return fmt.Errorf("parse %s: %w", file, err)
 		}
-		replaced := settings.Paths
-		for _, group := range append(slices.Collect(maps.Values(settings.Patch)), settings.Replace) {
-			for _, crate := range group {
-				fields, _ := crate.(map[string]any)
-				if dir, ok := fields["path"].(string); ok {
-					replaced = append(replaced, dir)
-				}
+		p.checkSetting(file, settings)
+		if filepath.Base(file) != cargoFile {
+			for _, include := range pathsIn(settings.Include) {
+				files = append(files, resolveFrom(filepath.Dir(file), include))
 			}
 		}
-		for _, dir := range replaced {
-			if !filepath.IsAbs(dir) {
-				dir = filepath.Join(p.root, filepath.FromSlash(dir))
-			}
-			if rel, inside := p.relative(dir); inside {
-				p.report(file)(RuleLayout, "%s replaces a third-party crate, which hides that it is code of this project", rel)
+	}
+	return nil
+}
+
+func (p *rustProject) checkSetting(file string, settings cargoSettings) {
+	name, err := filepath.Rel(p.root, file)
+	if err != nil {
+		name = file
+	}
+	report := p.report(filepath.ToSlash(name))
+	if _, ok := settings.Env["OUT_DIR"]; ok {
+		report(RuleLayout, "this sets OUT_DIR, which hides where included code comes from")
+	}
+	replaced := settings.Paths
+	for _, group := range append(slices.Collect(maps.Values(settings.Patch)), settings.Replace) {
+		for _, crate := range group {
+			replaced = append(replaced, pathsIn(crate)...)
+		}
+	}
+	for _, dir := range replaced {
+		// Relative to the file in Cargo.toml, and to the directory above
+		// .cargo elsewhere.
+		for _, base := range []string{filepath.Dir(file), filepath.Dir(filepath.Dir(file))} {
+			crate := resolveFrom(base, dir)
+			rel, inside := p.relative(crate)
+			if _, err := os.Stat(filepath.Join(crate, cargoFile)); err == nil && inside {
+				report(RuleLayout, "%s replaces a third-party crate, which hides that it is code of this project", rel)
+				break
 			}
 		}
+	}
+}
+
+func resolveFrom(base, name string) string {
+	if filepath.IsAbs(name) {
+		return filepath.Clean(name)
+	}
+	return filepath.Join(base, filepath.FromSlash(name))
+}
+
+// pathsIn returns the paths in a setting that is one, a table with one, or a
+// list of either.
+func pathsIn(setting any) []string {
+	switch v := setting.(type) {
+	case string:
+		return []string{v}
+	case map[string]any:
+		return pathsIn(v["path"])
+	case []map[string]any:
+		var paths []string
+		for _, item := range v {
+			paths = append(paths, pathsIn(item)...)
+		}
+		return paths
+	case []any:
+		var paths []string
+		for _, item := range v {
+			paths = append(paths, pathsIn(item)...)
+		}
+		return paths
 	}
 	return nil
 }
@@ -213,7 +327,7 @@ func (p *rustProject) checkSources() (files int, err error) {
 		}
 		switch {
 		case entry.IsDir():
-			if optional && (strings.HasPrefix(entry.Name(), ".") || file == p.target) {
+			if optional && (strings.HasPrefix(entry.Name(), ".") || file == p.target || isCache(name)) {
 				return filepath.SkipDir
 			}
 			if _, err := os.Lstat(filepath.Join(name, cargoFile)); err == nil && !p.crates[file] {
@@ -232,7 +346,7 @@ func (p *rustProject) checkSources() (files int, err error) {
 			return nil
 		case layer == "":
 			p.violations = append(p.violations, outside(file))
-		case !p.inCrate(file):
+		case p.crateOf(file) == "":
 			p.report(file)(RuleLayout, "this file belongs to no crate of the workspace")
 		}
 		files++
@@ -246,18 +360,44 @@ func (p *rustProject) checkSources() (files int, err error) {
 	return files, err
 }
 
-func (p *rustProject) inCrate(file string) bool {
+// isCache reports whether a directory says that it only holds generated files, as
+// build directories do.
+func isCache(name string) bool {
+	_, err := os.Lstat(filepath.Join(name, "CACHEDIR.TAG"))
+	return err == nil
+}
+
+// crateOf returns the directory of the crate that a file belongs to, or "".
+func (p *rustProject) crateOf(file string) string {
 	for dir := path.Dir(file); dir != "."; dir = path.Dir(dir) {
 		if p.crates[dir] {
-			return true
+			return dir
 		}
 	}
-	return false
+	return ""
+}
+
+// leavesCrate reports whether a path in a source file can lead out of its crate.
+func (p *rustProject) leavesCrate(file, target string) bool {
+	if strings.HasPrefix(target, "/") || strings.ContainsAny(target, `\:`) {
+		return true
+	}
+	crate := p.crateOf(file)
+	depth := strings.Count(strings.TrimPrefix(path.Dir(file), crate), "/")
+	target = path.Clean(target)
+	for strings.HasPrefix(target, "../") {
+		target = target[len("../"):]
+		depth--
+	}
+	return depth < 0
 }
 
 func (p *rustProject) checkSource(file string, source rustsource.Source) {
 	if !source.Complete {
 		p.report(file)(RuleSyntax, "a string or comment does not end, so something may be missing")
+	}
+	for _, problem := range source.Problems {
+		at(file, problem.Line, &p.violations)(RuleLayout, "%s", problem.Text)
 	}
 	for _, use := range source.Uses {
 		report := at(file, use.Line, &p.violations)
@@ -274,7 +414,7 @@ func (p *rustProject) checkSource(file string, source rustsource.Source) {
 		case inclusion.Generated:
 		case inclusion.File == "":
 			report(RuleLayout, "this includes code from a path that cannot be told; use a module")
-		case strings.HasPrefix(inclusion.File, "/") || strings.Contains(inclusion.File, "..") || strings.Contains(inclusion.File, ":"):
+		case p.leavesCrate(file, inclusion.File):
 			report(RuleLayout, "this includes code from %s, past the dependencies of the crate; depend on its crate instead", inclusion.File)
 		case path.Ext(inclusion.File) != ".rs":
 			report(RuleLayout, "this includes code from %s, which is not checked because of its name", inclusion.File)

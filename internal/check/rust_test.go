@@ -101,13 +101,27 @@ func TestRustRules(t *testing.T) {
 		{"module by path", map[string]string{domain: `#[path = "../../app/src/lib.rs"] mod app;`}, []string{"layout crates/domain/src/x.rs:1"}},
 		{"module by absolute path", map[string]string{domain: `#[path = "/x.rs"] mod app;`}, []string{"layout crates/domain/src/x.rs:1"}},
 		{"module with another extension", map[string]string{domain: `#[path = "x.txt"] mod x;`}, []string{"layout crates/domain/src/x.rs:1"}},
-		{"module by path within the crate", map[string]string{domain: `#[path = "y.rs"] mod y;`}, nil},
+		{"module by path within the crate", map[string]string{domain: "#[path = \"y.rs\"] mod y;\n#[path = \"../tests/z.rs\"] mod z;"}, nil},
+		{"module by path out of the crate and back", map[string]string{domain: `#[path = "../../domain/src/y.rs"] mod y;`}, []string{"layout crates/domain/src/x.rs:1"}},
+		{"module by path of Windows", map[string]string{domain: "#[path = r\"..\\..\\app\\src\\lib.rs\"] mod a;\n#[path = \"C:a.rs\"] mod b;"}, []string{"layout crates/domain/src/x.rs:1", "layout crates/domain/src/x.rs:2"}},
+		{"library with another extension", map[string]string{toml: crate("domain") + "[lib]\npath = \"src/lib.txt\"\n", "crates/domain/src/lib.txt": ""}, []string{"layout crates/domain/Cargo.toml"}},
+		{"procedural macro in an inner layer", map[string]string{toml: crate("domain") + "[lib]\nproc-macro = true\n"}, []string{"layout crates/domain/Cargo.toml"}},
+		{"build script that moves generated code", map[string]string{"crates/domain/build.rs": `fn main() { println!("cargo::rustc-env=OUT_DIR=../app/src"); }`}, []string{"layout crates/domain/build.rs:1"}},
+		{"settings that move generated code", map[string]string{".cargo/config.toml": "[env]\nOUT_DIR = { value = \"crates/app/src\", relative = true }\n"}, []string{"layout .cargo/config.toml"}},
+		{"own crate from elsewhere", map[string]string{disk: crate("disk", `web = { git = "https://example.com/orders" }`)}, []string{"import crates/adapters/disk/Cargo.toml"}},
 		{"include", map[string]string{domain: `include!("../../app/src/lib.rs");`}, []string{"layout crates/domain/src/x.rs:1"}},
 		{"include computed", map[string]string{domain: `include!(concat!("../../app", "/src/lib.rs"));`}, []string{"layout crates/domain/src/x.rs:1"}},
 		{"include generated code", map[string]string{domain: `include!(concat!(env!("OUT_DIR"), "/x.rs"));`}, nil},
 		{"library from another crate", map[string]string{toml: crate("domain") + "[lib]\npath = \"../app/src/lib.rs\"\n"}, []string{"layout crates/domain/Cargo.toml"}},
 		{"patched crate", map[string]string{"Cargo.toml": rustWorkspace + "[patch.crates-io]\nuuid = { path = \"crates/adapters/web\" }\n"}, []string{"layout Cargo.toml"}},
 		{"patched crate in the settings of Cargo", map[string]string{".cargo/config.toml": "[patch.crates-io]\nuuid = { path = \"crates/adapters/web\" }\n"}, []string{"layout .cargo/config.toml"}},
+		{"patched crate in included settings", map[string]string{
+			".cargo/config.toml": "include = [\"a.toml\", { path = \"b.toml\", optional = true }]\n",
+			".cargo/a.toml":      "", ".cargo/b.toml": "[patch.crates-io]\nuuid = { path = \"crates/adapters/web\" }\n",
+		}, []string{"layout .cargo/b.toml"}},
+		{"replaced crate", map[string]string{"Cargo.toml": rustWorkspace + "[replace]\n\"uuid:1.0.0\" = { path = \"crates/adapters/web\" }\n"}, []string{"layout Cargo.toml"}},
+		{"patched crate in old settings", map[string]string{".cargo/config": "[patch.crates-io]\nuuid = { path = \"crates/adapters/web\" }\n"}, []string{"layout .cargo/config"}},
+		{"patched crate from elsewhere", map[string]string{".cargo/config.toml": "[patch.crates-io]\nuuid = { path = \"../uuid\" }\n"}, nil},
 		{"overridden crate", map[string]string{".cargo/config.toml": "paths = [\"crates/adapters/web\"]\n"}, []string{"layout .cargo/config.toml"}},
 
 		// Layout.
@@ -120,6 +134,7 @@ func TestRustRules(t *testing.T) {
 			"Cargo.toml": rustWorkspace + "exclude = [\"crates/domain/inner\"]\n", "crates/domain/inner/Cargo.toml": crate("inner"), "crates/domain/inner/src/lib.rs": "",
 		}, []string{"layout crates/domain/inner"}},
 		{"file that belongs to no crate", map[string]string{"crates/adapters/x.rs": ""}, []string{"layout crates/adapters/x.rs"}},
+		{"other build directory", map[string]string{"old/CACHEDIR.TAG": "", "old/x.rs": "use std::fs;"}, nil},
 		{"unfinished comment", map[string]string{domain: "/*"}, []string{"syntax crates/domain/src/x.rs"}},
 	}
 	for _, tt := range tests {
@@ -140,7 +155,9 @@ func TestRustLinks(t *testing.T) {
 }
 
 func TestRustFailsWhenItCannotCheck(t *testing.T) {
-	for name, content := range map[string]string{"no Cargo.toml": "", "broken Cargo.toml": "["} {
+	for name, content := range map[string]string{
+		"no Cargo.toml": "", "broken Cargo.toml": "[", "no code": "[workspace]\n",
+	} {
 		t.Run(name, func(t *testing.T) {
 			m := rustManifest()
 			root := rustFiles(t, m, nil)
@@ -150,6 +167,13 @@ func TestRustFailsWhenItCannotCheck(t *testing.T) {
 			}
 			if content != "" {
 				write(t, root, "Cargo.toml", content)
+			}
+			if name == "no code" {
+				if err := os.RemoveAll(filepath.Join(root, "crates")); err != nil {
+					t.Fatal(err)
+				}
+				m.Layers = nil
+				m.Confine = nil
 			}
 			if violations, err := Run(t.Context(), root, m); err == nil {
 				t.Errorf("no error, violations = %v", violations)
@@ -167,4 +191,44 @@ func TestRustCrateOutsideTheProject(t *testing.T) {
 		"crates/adapters/disk/Cargo.toml": crate("disk", "other = { path = '"+other+"' }"),
 	})
 	expect(t, root, m, "import crates/adapters/disk/Cargo.toml")
+}
+
+func TestRustAllowsAnyCrateForTests(t *testing.T) {
+	m := rustManifest()
+	m.Layers["domain"] = manifest.Layer{Path: "crates/domain", TestExternal: []string{"*"}}
+	expect(t, rustFiles(t, m, map[string]string{"crates/domain/Cargo.toml": crate("domain", "[dev-dependencies]", `serde = "1"`)}), m)
+}
+
+// The project can be part of a larger workspace, whose settings count too.
+func TestRustInsideWorkspace(t *testing.T) {
+	m := rustManifest()
+	inner := rustFiles(t, m, map[string]string{"target/CACHEDIR.TAG": ""})
+	outer := t.TempDir()
+	if err := os.Remove(filepath.Join(inner, "Cargo.toml")); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(outer, "orders")
+	if err := os.Rename(inner, root); err != nil {
+		t.Fatal(err)
+	}
+	write(t, outer, "other/Cargo.toml", crate("other", `serde = "1"`))
+	write(t, outer, "other/src/lib.rs", "use std::fs;")
+	workspace := "[workspace]\nresolver = \"3\"\nmembers = [\"other\", \"orders/crates/domain\", \"orders/crates/app\", \"orders/crates/adapters/*\", \"orders/crates/main\"]\n"
+	write(t, outer, "Cargo.toml", workspace)
+	expect(t, root, m)
+	write(t, outer, "Cargo.toml", workspace+"[patch.crates-io]\nuuid = { path = \"orders/crates/adapters/web\" }\n")
+	expect(t, root, m, "layout ../Cargo.toml")
+}
+
+func TestRustProjectInAnotherCase(t *testing.T) {
+	m := rustManifest()
+	parent := t.TempDir()
+	if err := os.Rename(rustFiles(t, m, nil), filepath.Join(parent, "orders")); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(parent, "ORDERS")
+	if _, err := os.Stat(root); err != nil {
+		t.Skip("file names are case-sensitive here")
+	}
+	expect(t, root, m)
 }

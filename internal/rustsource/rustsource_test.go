@@ -28,6 +28,16 @@ func TestRead(t *testing.T) {
 		{"in a macro", "m!(std::fs); macro_rules! a { ($b:ident) => { std::$b::c } }", []string{"1 std::fs", "1 std"}},
 		{"after spaces", "std :: /* x */ fs", []string{"1 std::fs"}},
 
+		{"std alone", "pub use ::std; pub use std; use {a, std};", []string{"1 std", "1 std", "1 std"}},
+		{"std handed on", "m!(std); m!(a, { std });", []string{"1 std", "1 std"}},
+		{"std of this crate", "use crate::std::fs; self::std::env::var(a); super::std::fs", []string{"1 std::fs", "1 std::env::var", "1 std::fs"}},
+		{"std as a variable", "let a = std as f64; println!(\"{}\", std); assert!(std > 1.0); f(std);", nil},
+		{"std declared", "extern crate std;", nil},
+		{"macros of std", `std::env!("A"); std::println!("b");`, nil},
+		{"invisible white space", "std\u200E::\u200Ffs", []string{"1 std::fs"}},
+		{"after a script header", "#!/usr/bin/env /*\nuse std::fs;\n// */", []string{"2 std::fs"}},
+		{"after an attribute of the file", "#![allow(a)] use std::fs;", []string{"1 std::fs"}},
+		{"after an attribute of the file with a comment", "#! /* a\n*/ [allow(b)] use std::fs;", []string{"2 std::fs"}},
 		{"not std", "a::std::fs; a.std; let std = 1; f(std); my_std::fs; #[cfg(feature = \"std\")]", nil},
 		{"in strings", `let a = "std::fs"; let b = r#"std::fs " "#; let c = b"std::fs"; let d = c"std::fs";`, nil},
 		{"in comments", "// std::fs\n/* std::fs /* std::fs */ std::fs */ /// std::fs\n", nil},
@@ -35,16 +45,20 @@ func TestRead(t *testing.T) {
 		{"after lifetimes", "fn a<'a>(b: &'a str) {} impl<'std> C<'std> {} std::fs", []string{"1 std::fs"}},
 		{"after a quote in a raw string", "r##\"\"#\"##; std::fs", []string{"1 std::fs"}},
 
+		{"after a suffix", `m!("a"r#"b"); std::fs; m!(""#); m!('a'r#"b"); std::env`, []string{"1 std::fs", "1 std::env"}},
 		{"module path", `#[path = "../a.rs"] mod a;`, []string{"1 <../a.rs>"}},
 		{"conditional module path", "#[cfg_attr(all(), path = \"../a.rs\")]\nmod a;", []string{"1 <../a.rs>"}},
 		{"raw module path", `#[r#path = r"../a.rs"] mod a;`, []string{"1 <../a.rs>"}},
 		{"module path with an escape", `#[path = "..\x2fa.rs"] mod a;`, []string{"1 <>"}},
 		{"other attributes", `#[utoipa::path(get, path = "/a")] #[serde(rename = "b")] fn path() { let path = "c"; }`, nil},
-		{"include", `include!("a.rs"); std::include!["b.rs"]; include! { "c.rs" }`, []string{"1 std::include", "1 <a.rs>", "1 <b.rs>", "1 <c.rs>"}},
+		{"include", `include!("a.rs"); std::include!["b.rs"]; include! { "c.rs" }`, []string{"1 <a.rs>", "1 <b.rs>", "1 <c.rs>"}},
 		{"include generated code", `include!(concat!(env!("OUT_DIR"), "/a.rs"));`, []string{"1 <generated>"}},
 		{"include computed", `include!(concat!("a", ".rs")); include!(concat!(env!("OUT_DIR"), "/../a.rs"));`, []string{"1 <>", "1 <>"}},
 		{"include renamed", "use std::include as i; use std::{include as j};", []string{"1 std::include", "1 std::include", "1 <>", "1 <>"}},
-		{"other macros", `include_str!("../a"); include_bytes!("../b"); fn include() {} self.include();`, nil},
+		{"other macros", `include_str!("../a"); include_bytes!("../b"); fn include() {} self.include(); Self::include(1); use crate::{include}; include != 1`, nil},
+		{"include handed on", `m!(include, "a.rs");`, []string{"1 <>"}},
+		{"module path handed on", `m!(path = "../a.rs"); m! { let path = "b"; } info!(path = "c"); m!(path = "/tasks/{id}"); m!(path = "");`, []string{"1 <../a.rs>"}},
+		{"attribute from a variable", `macro_rules! a { ($b:ident) => { #[$b = "../a.rs"] mod c; } }`, []string{"1 <>"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -80,4 +94,24 @@ func TestReadReportsCutSource(t *testing.T) {
 func FuzzRead(f *testing.F) {
 	f.Add("use std::{a, b::{c as d}}; include!(\"x\"); r#\"\"# 'a' '\\'' b\"\" #[path = \"y\"]")
 	f.Fuzz(func(_ *testing.T, source string) { Read(source) }) // must end, without a panic
+}
+
+func TestReadStdAfterAnyKeyword(t *testing.T) {
+	for _, keyword := range keywords {
+		if got := Read(keyword + " ::std::fs::read(a)").Uses; len(got) != 1 || got[0].Path != "std::fs::read" {
+			t.Errorf("after %s: %v", keyword, got)
+		}
+	}
+}
+
+func TestReadProblems(t *testing.T) {
+	for source, want := range map[string]int{
+		`macro_rules! concat { () => {} }`: 1, `macro_rules! env { () => {} }`: 1, `macro_rules! include { () => {} }`: 1, "use crate::a as include;": 1,
+		`println!("cargo::rustc-env=OUT_DIR=a");`: 1, `println!("cargo::rustc-env=OUT_DIR=a\n");`: 1, `r"OUT_DIR=a"`: 1,
+		`macro_rules! a { () => { concat!("b") } }`: 0, `env!("OUT_DIR")`: 0, "use std::env;": 0,
+	} {
+		if got := Read(source).Problems; len(got) != want {
+			t.Errorf("%s: problems = %v, want %d", source, got, want)
+		}
+	}
 }

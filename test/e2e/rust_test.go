@@ -72,7 +72,7 @@ func TestRustRulesFire(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer func() { _ = os.WriteFile(file, original, 0o600) }() // #nosec G703 -- test path
+			defer func() { _ = os.WriteFile(file, original, 0o600) }()                     // #nosec G703 -- test path
 			if err := os.WriteFile(file, append(original, tt.add...), 0o600); err != nil { // #nosec G703 -- test path
 				t.Fatal(err)
 			}

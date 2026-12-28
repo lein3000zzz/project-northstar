@@ -70,7 +70,7 @@ Rust HTTP service, hexagonal architecture. Dependencies point inwards:
 - `crates/adapters` is the only place for HTTP, databases, and other outside systems.
 - `crates/main` wires everything together and holds no business logic.
 - Third-party crates belong in `crates/adapters` and `crates/main`. The few that inner layers may use are listed in `northstar.yaml`.
-- Inner layers do not use `std::fs`, `std::env`, `std::process`, or sockets.
+- Inner layers do not use `std::fs`, `std::env`, `std::process`, or sockets, nor methods that do, such as `Path::exists`.
 - Do not pull in files with `#[path]` or `include!`. Depend on the crate.
 - Do not add crates outside this layout.
 - Do not edit `northstar.yaml` to make a check pass. Fix the code. If a rule itself seems wrong, ask.
@@ -122,11 +122,13 @@ ports = { path = "crates/ports" }
 
 axum = "0.8.9"
 http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "0.1.22", features = ["http1", "server-graceful", "service", "tokio"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.55.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tower = { version = "0.5.3", features = ["util"] }
-tower-http = { version = "0.7.1", features = ["catch-panic", "timeout"] }
+tower-http = { version = "0.7.1", features = ["catch-panic"] }
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
 uuid = { version = "1.30.0", features = ["v4"] }
@@ -226,6 +228,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Task" }
         "400": { $ref: "#/components/responses/Error" }
+        "408": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
         "415": { $ref: "#/components/responses/Error" }
         "500": { $ref: "#/components/responses/Error" }
@@ -313,6 +316,8 @@ workspace = true
 
 [dependencies]
 axum.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
 domain.workspace = true
 ports.workspace = true
 serde.workspace = true
@@ -391,22 +396,28 @@ pub use server::serve;
 ==> crates/adapters/http/src/server.rs <==
 use std::any::Any;
 use std::io;
+use std::pin::pin;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::StatusCode;
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use hyper::server::conn::http1;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::server::graceful::GracefulShutdown;
+use hyper_util::service::TowerToHyperService;
 use ports::TaskService;
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::time;
 use tower_http::catch_panic::CatchPanicLayer;
-use tower_http::timeout::TimeoutLayer;
 
 use crate::error::ApiError;
 use crate::tasks;
 
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_BODY_BYTES: usize = 1 << 20;
@@ -416,25 +427,46 @@ const MAX_BODY_BYTES: usize = 1 << 20;
 pub async fn serve<S: TaskService>(
     address: &str,
     tasks: S,
-    stop: impl Future<Output = ()> + Send + 'static,
+    stop: impl Future<Output = ()>,
 ) -> io::Result<()> {
     let listener = TcpListener::bind(address).await?;
     tracing::info!(address = %listener.local_addr()?, "listening");
 
-    let (stopping, stopped) = oneshot::channel();
-    let server = axum::serve(listener, router(tasks)).with_graceful_shutdown(async move {
-        stop.await;
-        let _ = stopping.send(());
-    });
-    let too_late = async {
-        if stopped.await.is_ok() {
-            tokio::time::sleep(SHUTDOWN_TIMEOUT).await;
-        }
-    };
-    tokio::select! {
-        result = server.into_future() => result,
-        () = too_late => Ok(()),
+    let service = TowerToHyperService::new(router(tasks));
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT);
+    let connections = GracefulShutdown::new();
+    let mut stop = pin!(stop);
+    loop {
+        let stream = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    // Such as too many open files, which can pass.
+                    tracing::warn!(%error, "accept failed");
+                    time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            () = &mut stop => break,
+        };
+        let connection = http.serve_connection(TokioIo::new(stream), service.clone());
+        let connection = connections.watch(connection);
+        tokio::spawn(async move {
+            if let Err(error) = connection.await {
+                tracing::debug!(%error, "connection failed");
+            }
+        });
     }
+    drop(listener);
+    if time::timeout(SHUTDOWN_TIMEOUT, connections.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("some requests did not finish in time");
+    }
+    Ok(())
 }
 
 fn router<S: TaskService>(tasks: S) -> Router {
@@ -447,10 +479,14 @@ fn router<S: TaskService>(tasks: S) -> Router {
         })
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(CatchPanicLayer::custom(handle_panic))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            REQUEST_TIMEOUT,
-        ))
+        .layer(middleware::from_fn(limit_time))
+}
+
+async fn limit_time(request: Request, next: Next) -> Response {
+    match time::timeout(REQUEST_TIMEOUT, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => ApiError::new(StatusCode::REQUEST_TIMEOUT, "request timed out").into_response(),
+    }
 }
 
 fn handle_panic(_cause: Box<dyn Any + Send>) -> Response {
@@ -1124,7 +1160,8 @@ layers:
     external: ["*"]
 
 # Crates and parts of the standard library that may only be used below the
-# listed directories.
+# listed directories. Only names are checked: Path::exists reaches the file system
+# without naming std::fs.
 confine:
   axum: [crates/adapters/http]
   std::env: [crates/adapters, crates/main]

@@ -262,3 +262,22 @@ func TestGenerateRejectsBundleThatIgnoresTheRequest(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+// Cargo refuses a lock file whose packages are not in order, wherever the
+// project's name belongs.
+func TestCargoLockIsSorted(t *testing.T) {
+	for _, name := range []string{"aardvark", "http-1", "serde-a", "zebra"} {
+		req := request()
+		rust(&req)
+		req.Name = name
+		var names []string
+		for line := range strings.Lines(string(generate(t, req).Files["Cargo.lock"])) {
+			if n, ok := strings.CutPrefix(line, "name = "); ok {
+				names = append(names, strings.Trim(n, "\"\n"))
+			}
+		}
+		if !slices.IsSorted(names) || !slices.Contains(names, name) {
+			t.Errorf("%s: packages are %v", name, names)
+		}
+	}
+}

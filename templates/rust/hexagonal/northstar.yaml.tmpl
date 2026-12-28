@@ -35,7 +35,8 @@ layers:
     external: ["*"]
 
 # Crates and parts of the standard library that may only be used below the
-# listed directories.
+# listed directories. Only names are checked: Path::exists reaches the file system
+# without naming std::fs.
 confine:
   axum: [crates/adapters/http]
   std::env: [crates/adapters, crates/main]

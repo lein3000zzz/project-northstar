@@ -3,6 +3,7 @@
 package rustsource
 
 import (
+	"path"
 	"slices"
 	"strings"
 	"unicode"
@@ -31,9 +32,17 @@ type Inclusion struct {
 type Source struct {
 	Uses       []Use
 	Inclusions []Inclusion
+	// Problems are other things that could hide code.
+	Problems []Problem
 	// Complete is false if the source ends inside a string or comment, which
 	// means that something may be missing.
 	Complete bool
+}
+
+// Problem is something that makes the rest of the result unreliable.
+type Problem struct {
+	Text string
+	Line int
 }
 
 type kind int
@@ -57,6 +66,8 @@ func Read(source string) Source {
 	l := lexer{source: source, line: 1, complete: true}
 	l.run()
 	r := reader{tokens: l.tokens}
+	r.found.Problems = l.problems
+	r.findMacros()
 	for i := range r.tokens {
 		r.at(i)
 	}
@@ -66,6 +77,7 @@ func Read(source string) Source {
 
 type reader struct {
 	tokens []token
+	macros []string // for each token, the macro whose arguments it is in
 	found  Source
 }
 
@@ -77,36 +89,106 @@ func (r *reader) get(i int) token {
 }
 
 func (r *reader) at(i int) {
-	t := r.tokens[i]
+	t, before, next := r.tokens[i], r.get(i-1), r.get(i+1)
 	switch {
+	case t.kind == word && slices.Contains(trustedMacros, t.value) &&
+		((before.is("!") && r.get(i-2).is("macro_rules")) || (before.is("as") && r.inUse(i))):
+		r.found.Problems = append(r.found.Problems, Problem{
+			Text: "this gives " + t.value + "! another meaning, which hides what other code includes; use another name", Line: t.line,
+		})
 	case t.is("std"):
-		// "a::std" and "a.std" are something else, "::std" and "$crate" are not.
-		before := r.get(i - 1)
-		if before.is(".") || (before.is("::") && r.get(i-2).kind == word && !isKeyword(r.get(i-2).value)) {
+		// "a::std", "a.std" and "'std" are something else. "::std" is not, and
+		// "crate::std" can be the same thing.
+		if before.is(".") || before.is("'") || (before.is("::") && r.get(i-2).kind == word && !isKeyword(r.get(i-2).value)) {
 			return
 		}
-		// A variable can have this name too, for a standard deviation.
-		if next := r.get(i + 1); next.is("::") || next.is("as") || (before.is("crate") && r.get(i-2).is("extern")) {
+		// Alone, it can be a variable, such as a standard deviation.
+		renamed := next.is("as") && before.is("crate")
+		if next.is("::") || renamed || r.inUse(i) || r.isPassed(i) {
 			r.path(i, nil)
 		}
 	case t.is("include"):
-		if r.get(i + 1).is("!") {
+		ofStd := before.is("::") && isRoot(r.get(i-2))
+		switch {
+		case before.is("."):
+		case next.is("!") && isOpening(r.get(i+2)):
 			r.include(i)
-		} else if r.get(i-1).is("::") || r.inTree(i) {
-			// Imported, perhaps under another name.
+		case ofStd, r.inUse(i) && r.isUseOfStd(i), r.isPassed(i):
+			// Imported or handed on, perhaps under another name.
 			r.found.Inclusions = append(r.found.Inclusions, Inclusion{Line: t.line})
 		}
-	case t.is("path") && r.get(i+1).is("=") && r.isModulePath(i):
-		inclusion := Inclusion{Line: t.line}
-		if file := r.get(i + 2); file.kind == text {
-			inclusion.File = file.value
+	case t.is("path") && next.is("="):
+		file := r.get(i + 2)
+		passed := r.isPassed(i) && !before.is("let") && !before.is("mut") && !before.is(".") && (file.is(`""`) || (file.kind == text && !isURLPath(file.value)))
+		if passed || r.isModulePath(i) {
+			inclusion := Inclusion{Line: t.line}
+			if file.kind == text {
+				inclusion.File = file.value
+			}
+			r.found.Inclusions = append(r.found.Inclusions, inclusion)
 		}
-		r.found.Inclusions = append(r.found.Inclusions, inclusion)
+	case t.is("$") && r.get(i+2).is("=") && r.isModulePath(i):
+		r.found.Inclusions = append(r.found.Inclusions, Inclusion{Line: t.line})
 	}
 }
 
-func isKeyword(name string) bool {
-	return slices.Contains([]string{"use", "in", "return", "as", "dyn", "impl", "mut", "else", "match", "pub", "where", "for"}, name)
+// isURLPath tells paths such as "/tasks/{id}" from those of files.
+func isURLPath(value string) bool {
+	return value == "" || (strings.HasPrefix(value, "/") && path.Ext(value) == "")
+}
+
+// trustedMacros are the ones whose meaning include relies on.
+var trustedMacros = []string{"concat", "env", "include"}
+
+func isRoot(t token) bool { return t.is("std") || t.is("core") }
+
+func isOpening(t token) bool { return t.is("(") || t.is("[") || t.is("{") }
+
+// keywords can stand before a path. An identifier there would be part of it.
+var keywords = strings.Fields(`
+	as async await box break const continue crate do dyn else enum extern false
+	final fn for gen if impl in let loop macro match mod move mut override priv pub
+	raw ref return safe self static struct super trait true try type typeof union
+	unsafe unsized use virtual where while yield`)
+
+func isKeyword(name string) bool { return slices.Contains(keywords, name) }
+
+// plainMacros only compute with their arguments, so names in there are
+// variables. Other macros can put a name anywhere, such as into a path.
+var plainMacros = strings.Fields(`
+	anyhow assert assert_eq assert_ne bail cfg dbg debug debug_assert
+	debug_assert_eq debug_assert_ne debug_span ensure eprint eprintln error
+	error_span event format format_args info info_span join json matches panic
+	print println select span todo trace trace_span try_join unimplemented
+	unreachable vec warn warn_span write writeln`)
+
+func (r *reader) findMacros() {
+	r.macros = make([]string, len(r.tokens))
+	var outer []string
+	current := ""
+	for i, t := range r.tokens {
+		switch {
+		case isOpening(t):
+			outer = append(outer, current)
+			before := r.get(i - 1)
+			switch {
+			case before.is("!") && r.get(i-2).kind == word && !isKeyword(r.get(i-2).value):
+				current = r.get(i - 2).value
+			case before.kind == word && r.get(i-2).is("!") && r.get(i-3).is("macro_rules"):
+				current = "macro_rules"
+			}
+		case (t.is(")") || t.is("]") || t.is("}")) && len(outer) > 0:
+			current = outer[len(outer)-1]
+			outer = outer[:len(outer)-1]
+		}
+		r.macros[i] = current
+	}
+}
+
+// isPassed reports whether tokens[i] is an argument of a macro that could do
+// anything with it.
+func (r *reader) isPassed(i int) bool {
+	return r.macros[i] != "" && !slices.Contains(plainMacros, r.macros[i])
 }
 
 // path reads a path or a tree of them, starting at tokens[i], and returns the
@@ -129,7 +211,9 @@ func (r *reader) path(i int, parents []string) int {
 				i++
 				continue
 			}
-			add()
+			if !r.get(i).is("!") || !isOpening(r.get(i+1)) { // "std::env!()" is a macro, not the module
+				add()
+			}
 			return i
 		case t.is("{"):
 			for i++; i < len(r.tokens) && !r.get(i).is("}"); {
@@ -152,17 +236,24 @@ func (r *reader) path(i int, parents []string) int {
 	}
 }
 
-// inTree reports whether tokens[i] is inside the braces of a use declaration.
-func (r *reader) inTree(i int) bool {
+// useBefore returns the index of the use declaration that tokens[i] is in, or
+// -1.
+func (r *reader) useBefore(i int) int {
 	for j := i - 1; j >= 0; j-- {
 		switch t := r.tokens[j]; {
 		case t.is("use"):
-			return true
+			return j
 		case t.is(";"), t.is("("), t.is(")"), t.is("!"), t.is("="), t.is("."):
-			return false
+			return -1
 		}
 	}
-	return false
+	return -1
+}
+
+func (r *reader) inUse(i int) bool { return r.useBefore(i) >= 0 }
+
+func (r *reader) isUseOfStd(i int) bool {
+	return slices.ContainsFunc(r.tokens[max(0, r.useBefore(i)):i], isRoot)
 }
 
 // include reads include!(...), starting at tokens[i].
@@ -210,15 +301,23 @@ type lexer struct {
 	source   string
 	at, line int
 	tokens   []token
+	problems []Problem
 	complete bool
 }
 
 func (l *lexer) run() {
-	for l.at < len(l.source) {
+	l.source = strings.TrimPrefix(l.source, "\uFEFF")
+	l.skipShebang()
+	l.scan(-1)
+}
+
+// scan reads tokens until there are limit of them, or all if it is negative.
+func (l *lexer) scan(limit int) {
+	for l.at < len(l.source) && len(l.tokens) != limit {
 		rest := l.source[l.at:]
 		r, size := utf8.DecodeRuneInString(rest)
 		switch {
-		case unicode.IsSpace(r) || r == '\uFEFF':
+		case isSpace(r):
 			l.advance(size)
 		case strings.HasPrefix(rest, "//"):
 			end := strings.IndexByte(rest, '\n')
@@ -248,12 +347,48 @@ func (l *lexer) run() {
 	}
 }
 
+// isSpace includes two invisible marks that Rust counts as white space.
+func isSpace(r rune) bool { return unicode.IsSpace(r) || r == '\u200E' || r == '\u200F' }
+
+// skipShebang skips a first line such as "#!/usr/bin/env x", which Rust ignores
+// unless it starts an attribute.
+func (l *lexer) skipShebang() {
+	rest, ok := strings.CutPrefix(l.source, "#!")
+	if !ok {
+		return
+	}
+	inner := lexer{source: rest, line: 1, complete: true}
+	inner.scan(1)
+	if len(inner.tokens) > 0 && inner.tokens[0].is("[") {
+		return
+	}
+	if end := strings.IndexByte(l.source, '\n'); end >= 0 {
+		l.advance(end)
+	} else {
+		l.advance(len(l.source))
+	}
+}
+
 func isStart(r rune) bool { return r == '_' || unicode.IsLetter(r) }
 func isPart(r rune) bool  { return isStart(r) || unicode.IsDigit(r) || unicode.Is(unicode.Mn, r) }
 
 func (l *lexer) emit(k kind, value string, size int) {
 	l.tokens = append(l.tokens, token{kind: k, value: value, line: l.line})
 	l.advance(size)
+}
+
+// emitLiteral also skips a suffix, such as the one in "a"suffix. Otherwise one
+// like r would seem to start another literal.
+func (l *lexer) emitLiteral(k kind, value string, size int) {
+	l.emit(k, value, size)
+	rest := l.source[l.at:]
+	if next, _ := utf8.DecodeRuneInString(rest); isStart(next) {
+		end := strings.IndexFunc(rest, func(r rune) bool { return !isPart(r) })
+		if end < 0 {
+			end = len(rest)
+		}
+		l.advance(end)
+	}
 }
 
 func (l *lexer) advance(size int) {
@@ -302,7 +437,8 @@ func (l *lexer) word() {
 			l.advance(len(rest))
 			return
 		}
-		l.emit(text, rest[start:start+closing], start+closing+1+hashes)
+		l.inspect(rest[start : start+closing])
+		l.emitLiteral(text, rest[start:start+closing], start+closing+1+hashes)
 	case (name == "b" || name == "c") && strings.HasPrefix(after, `"`):
 		l.quoted(end)
 	case name == "b" && strings.HasPrefix(after, "'"):
@@ -320,6 +456,15 @@ func (l *lexer) word() {
 	}
 }
 
+// inspect looks for a build script that moves the directory of generated code.
+func (l *lexer) inspect(value string) {
+	if strings.Contains(value, "OUT_DIR=") {
+		l.problems = append(l.problems, Problem{
+			Text: "this sets OUT_DIR, which hides where included code comes from", Line: l.line,
+		})
+	}
+}
+
 // quoted reads a string whose quote is prefix bytes ahead.
 func (l *lexer) quoted(prefix int) {
 	rest := l.source[l.at:]
@@ -329,12 +474,13 @@ func (l *lexer) quoted(prefix int) {
 			i++
 		case '"':
 			value := rest[prefix+1 : i]
+			l.inspect(value)
 			if strings.Contains(value, `\`) {
 				// Nobody needs an escape in a path, so do not guess what it is.
-				l.emit(other, `""`, i+1)
+				l.emitLiteral(other, `""`, i+1)
 				return
 			}
-			l.emit(text, value, i+1)
+			l.emitLiteral(text, value, i+1)
 			return
 		}
 	}
@@ -347,12 +493,12 @@ func (l *lexer) character() {
 	rest := l.source[l.at+1:]
 	if strings.HasPrefix(rest, `\`) && len(rest) > 2 {
 		if end := strings.IndexByte(rest[2:], '\''); end >= 0 {
-			l.emit(other, "''", end+4)
+			l.emitLiteral(other, "''", end+4)
 			return
 		}
 	}
 	if _, size := utf8.DecodeRuneInString(rest); size > 0 && strings.HasPrefix(rest[size:], "'") {
-		l.emit(other, "''", size+2)
+		l.emitLiteral(other, "''", size+2)
 		return
 	}
 	l.emit(other, "'", 1) // the name of the lifetime follows as a word

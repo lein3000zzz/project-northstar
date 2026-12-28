@@ -1,25 +1,31 @@
 use std::any::Any;
 use std::io;
+use std::pin::pin;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::StatusCode;
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use hyper::server::conn::http1;
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::server::graceful::GracefulShutdown;
+use hyper_util::service::TowerToHyperService;
 [[- if .Example ]]
 use ports::TaskService;
 [[- end ]]
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::time;
 use tower_http::catch_panic::CatchPanicLayer;
-use tower_http::timeout::TimeoutLayer;
 
 use crate::error::ApiError;
 [[- if .Example ]]
 use crate::tasks;
 [[- end ]]
 
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
 const MAX_BODY_BYTES: usize = 1 << 20;
@@ -30,31 +36,49 @@ const MAX_BODY_BYTES: usize = 1 << 20;
 pub async fn serve<S: TaskService>(
     address: &str,
     tasks: S,
-    stop: impl Future<Output = ()> + Send + 'static,
+    stop: impl Future<Output = ()>,
 ) -> io::Result<()> {
 [[- else ]]
-pub async fn serve(
-    address: &str,
-    stop: impl Future<Output = ()> + Send + 'static,
-) -> io::Result<()> {
+pub async fn serve(address: &str, stop: impl Future<Output = ()>) -> io::Result<()> {
 [[- end ]]
     let listener = TcpListener::bind(address).await?;
     tracing::info!(address = %listener.local_addr()?, "listening");
 
-    let (stopping, stopped) = oneshot::channel();
-    let server = axum::serve(listener, router([[ if .Example ]]tasks[[ end ]])).with_graceful_shutdown(async move {
-        stop.await;
-        let _ = stopping.send(());
-    });
-    let too_late = async {
-        if stopped.await.is_ok() {
-            tokio::time::sleep(SHUTDOWN_TIMEOUT).await;
-        }
-    };
-    tokio::select! {
-        result = server.into_future() => result,
-        () = too_late => Ok(()),
+    let service = TowerToHyperService::new(router([[ if .Example ]]tasks[[ end ]]));
+    let mut http = http1::Builder::new();
+    http.timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT);
+    let connections = GracefulShutdown::new();
+    let mut stop = pin!(stop);
+    loop {
+        let stream = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    // Such as too many open files, which can pass.
+                    tracing::warn!(%error, "accept failed");
+                    time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            () = &mut stop => break,
+        };
+        let connection = http.serve_connection(TokioIo::new(stream), service.clone());
+        let connection = connections.watch(connection);
+        tokio::spawn(async move {
+            if let Err(error) = connection.await {
+                tracing::debug!(%error, "connection failed");
+            }
+        });
     }
+    drop(listener);
+    if time::timeout(SHUTDOWN_TIMEOUT, connections.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("some requests did not finish in time");
+    }
+    Ok(())
 }
 
 fn router[[ if .Example ]]<S: TaskService>(tasks: S)[[ else ]]()[[ end ]] -> Router {
@@ -69,10 +93,14 @@ fn router[[ if .Example ]]<S: TaskService>(tasks: S)[[ else ]]()[[ end ]] -> Rou
         })
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(CatchPanicLayer::custom(handle_panic))
-        .layer(TimeoutLayer::with_status_code(
-            StatusCode::REQUEST_TIMEOUT,
-            REQUEST_TIMEOUT,
-        ))
+        .layer(middleware::from_fn(limit_time))
+}
+
+async fn limit_time(request: Request, next: Next) -> Response {
+    match time::timeout(REQUEST_TIMEOUT, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => ApiError::new(StatusCode::REQUEST_TIMEOUT, "request timed out").into_response(),
+    }
 }
 
 fn handle_panic(_cause: Box<dyn Any + Send>) -> Response {
