@@ -97,10 +97,13 @@ func TestRenderRejects(t *testing.T) {
 		{"huge file", "go/hexagonal/x.tmpl", strings.Repeat("x", 2<<20), "larger than"},
 		{"huge output", "go/hexagonal/x.tmpl", strings.Repeat("[[ .Module ]]", 1000), "larger than"},
 		{"bare git repository", "go/hexagonal/docs/HEAD.tmpl", "x", "is not allowed"},
+		{"variable", "go/hexagonal/x.tmpl", "[[ $x := .Name ]]", "only use values and conditions"},
+		{"variable in a condition", "go/hexagonal/x.tmpl", "[[ if $x := .Name ]][[ end ]]", "only use values and conditions"},
+		{"long path", "go/hexagonal/" + strings.Repeat("x", 250) + ".tmpl", "x", "is too long"},
 		{"loop", "go/hexagonal/x.tmpl", "[[ range 9 ]]x[[ end ]]", "only use values and conditions"},
 		{"loop in a condition", "go/hexagonal/x.tmpl", "[[ if .Name ]][[ else ]][[ range 9 ]]x[[ end ]][[ end ]]", "only use values and conditions"},
 		{"nested template", "go/hexagonal/x.tmpl", `[[ define "a" ]]x[[ end ]]`, "may not define others"},
-		{"built text", "go/hexagonal/x.tmpl", `[[ $x := print .Name .Name ]][[ $x ]]`, "print is not available"},
+		{"built text", "go/hexagonal/x.tmpl", `[[ print .Name .Name ]]`, "print is not available"},
 		{"broken template", "go/hexagonal/x.tmpl", "[[ if ]]", "missing value"},
 	}
 	for _, tt := range tests {
@@ -150,14 +153,51 @@ func TestRenderLimitsTotalSize(t *testing.T) {
 	for i := range 20 {
 		files[fmt.Sprintf("go/hexagonal/%d.tmpl", i)] = strings.Repeat("x", 1_000_000)
 	}
-	if _, err := open(t, files).Render("go", bundle.Data{Architecture: "hexagonal"}); err == nil || !strings.Contains(err.Error(), "produce more than") {
+	if _, err := open(t, files).Render("go", bundle.Data{Architecture: "hexagonal"}); err == nil || !strings.Contains(err.Error(), "take or produce more than") {
 		t.Errorf("err = %v", err)
 	}
 }
 
-func TestRenderRejectsNamesThatDifferInCase(t *testing.T) {
-	b := open(t, map[string]string{"go/hexagonal/README.md.tmpl": "x", "go/hexagonal/readme.md.tmpl": "y"})
-	if _, err := b.Render("go", bundle.Data{Architecture: "hexagonal"}); err == nil || !strings.Contains(err.Error(), "differ only in case") {
-		t.Errorf("err = %v", err)
+func TestRenderLimitsInput(t *testing.T) {
+	silent, many := map[string]string{}, map[string]string{}
+	for i := range 20 {
+		silent[fmt.Sprintf("go/hexagonal/%d.tmpl", i)] = "[[ if .Docker ]]" + strings.Repeat("x", 1_000_000) + "[[ end ]]"
+	}
+	for i := range 1001 {
+		many[fmt.Sprintf("go/hexagonal/%d.tmpl", i)] = ""
+	}
+	for want, files := range map[string]map[string]string{"take or produce more than": silent, "more than 1000 templates": many} {
+		if _, err := open(t, files).Render("go", bundle.Data{Architecture: "hexagonal"}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to contain %q", err, want)
+		}
+	}
+}
+
+func TestRenderAllowsDirectoryNamedHead(t *testing.T) {
+	b := open(t, map[string]string{"go/hexagonal/cmd/__name__/main.go.tmpl": "x"})
+	if _, err := b.Render("go", bundle.Data{Name: "head", Architecture: "hexagonal"}); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestCheckClashes(t *testing.T) {
+	tests := map[string]struct {
+		files []string
+		want  string
+	}{
+		"none":                       {[]string{"a", "b/a", "b/c"}, ""},
+		"case":                       {[]string{"README.md", "readme.md"}, "differ only in case"},
+		"file and directory":         {[]string{"x", "x/y/z"}, "needs a directory"},
+		"file and directory by case": {[]string{"README.md", "README.MD/x"}, "needs a directory"},
+	}
+	for name, tt := range tests {
+		files := map[string][]byte{}
+		for _, file := range tt.files {
+			files[file] = nil
+		}
+		err := bundle.CheckClashes(files)
+		if (tt.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tt.want)) {
+			t.Errorf("%s: err = %v, want %q", name, err, tt.want)
+		}
 	}
 }

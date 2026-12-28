@@ -1,0 +1,49 @@
+version: 2
+
+git:
+  # Templates have releases of their own.
+  ignore_tags:
+    - templates-*
+
+builds:
+  - main: ./cmd/northstar
+    binary: northstar
+    env: [CGO_ENABLED=0]
+    flags: [-trimpath]
+    ldflags:
+      - -s -w -X github.com/lein3000zzz/project-northstar/internal/cli.version={{ .Tag }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+
+archives:
+  - name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: git
+  format: "{{ .Message }}"
+  filters:
+    exclude:
+      - "^Merge "
+  groups:
+    - title: Features
+      regexp: '^feat(\(.+\))?!?:'
+      order: 0
+    - title: Fixes
+      regexp: '^(fix|perf|revert)(\(.+\))?!?:'
+      order: 1
+    - title: Other changes
+      order: 2
+
+release:
+  replace_existing_draft: true # left by a run that failed while uploading
+  # The tag does not exist yet; publishing the release creates it. A failed run
+  # therefore leaves no tag behind and can be repeated.
+  target_commitish: "{{ .FullCommit }}"

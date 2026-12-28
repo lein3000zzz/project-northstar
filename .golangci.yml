@@ -10,6 +10,11 @@ linters:
     - revive
     - unconvert
     - unparam
+  exclusions:
+    rules:
+      # Release tooling gets its paths from our own workflow.
+      - path: ^tools/
+        linters: [gosec]
 formatters:
   enable:
     - gofumpt

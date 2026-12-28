@@ -166,6 +166,9 @@ func Generate(b *bundle.Bundle, req Request) (*Project, error) {
 		return nil, fmt.Errorf("templates %s: %w", b.Catalog.Version, err)
 	}
 	maps.Copy(files, guards)
+	if err := bundle.CheckClashes(files); err != nil {
+		return nil, fmt.Errorf("templates %s: %w", b.Catalog.Version, err)
+	}
 	return &Project{Manifest: m, Files: files}, nil
 }
 

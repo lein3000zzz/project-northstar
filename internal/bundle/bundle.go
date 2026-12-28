@@ -37,6 +37,8 @@ const (
 	// from filling memory.
 	maxFileBytes  = 1 << 20
 	maxTotalBytes = 16 << 20
+	maxFiles      = 1000
+	maxPathLength = 200
 )
 
 var (
@@ -208,7 +210,7 @@ func unknown(kind, got string, known []string) error {
 // nothing but whitespace are left out, which is how a template opts out.
 func (b *Bundle) Render(language string, data Data) (map[string][]byte, error) {
 	out := map[string][]byte{}
-	total := 0
+	total, count := 0, 0
 	for _, layer := range []string{sharedDir, data.Architecture} {
 		root := path.Join(language, layer)
 		err := fs.WalkDir(b.files, root, func(file string, entry fs.DirEntry, err error) error {
@@ -221,15 +223,18 @@ func (b *Bundle) Render(language string, data Data) (map[string][]byte, error) {
 			if entry.IsDir() {
 				return nil
 			}
+			if count++; count > maxFiles {
+				return fmt.Errorf("more than %d templates", maxFiles)
+			}
 			if !entry.Type().IsRegular() {
 				return fmt.Errorf("%s: not a regular file", file)
 			}
-			target, content, err := b.renderFile(root, file, data)
+			target, content, read, err := b.renderFile(root, file, data)
 			if err != nil {
 				return err
 			}
-			if total += len(content); total > maxTotalBytes {
-				return fmt.Errorf("templates produce more than %d bytes", maxTotalBytes)
+			if total += read + len(content); total > maxTotalBytes {
+				return fmt.Errorf("templates take or produce more than %d bytes", maxTotalBytes)
 			}
 			delete(out, target)
 			// Conditionals leave uneven blank lines at the end of a file.
@@ -242,47 +247,39 @@ func (b *Bundle) Render(language string, data Data) (map[string][]byte, error) {
 			return nil, fmt.Errorf("render templates: %w", err)
 		}
 	}
-	seen := map[string]string{}
-	for file := range out {
-		// These would be one file on macOS and Windows.
-		if other, clash := seen[strings.ToLower(file)]; clash {
-			return nil, fmt.Errorf("render templates: %s and %s differ only in case", file, other)
-		}
-		seen[strings.ToLower(file)] = file
-	}
 	return out, nil
 }
 
-func (b *Bundle) renderFile(root, file string, data Data) (string, []byte, error) {
+func (b *Bundle) renderFile(root, file string, data Data) (target string, content []byte, read int, err error) {
 	target, ok := strings.CutSuffix(strings.TrimPrefix(file, root+"/"), suffix)
 	if !ok {
-		return "", nil, fmt.Errorf("%s: template files must end in %s", file, suffix)
+		return "", nil, 0, fmt.Errorf("%s: template files must end in %s", file, suffix)
 	}
 	target = strings.ReplaceAll(target, namePart, data.Name)
 	if err := checkOutputPath(target); err != nil {
-		return "", nil, fmt.Errorf("%s: %w", file, err)
+		return "", nil, 0, fmt.Errorf("%s: %w", file, err)
 	}
 	raw, err := readFile(b.files, file)
 	if err != nil {
-		return "", nil, err
+		return "", nil, 0, err
 	}
 	tmpl, err := template.New(file).Delims("[[", "]]").Option("missingkey=error").Funcs(withoutText).Parse(string(raw))
 	if err != nil {
-		return "", nil, err
+		return "", nil, 0, err
 	}
 	if len(tmpl.Templates()) > 1 {
-		return "", nil, fmt.Errorf("%s: templates may not define others", file)
+		return "", nil, 0, fmt.Errorf("%s: templates may not define others", file)
 	}
 	if tmpl.Tree != nil {
 		if err := checkNodes(tmpl.Root); err != nil {
-			return "", nil, fmt.Errorf("%s: %w", file, err)
+			return "", nil, 0, fmt.Errorf("%s: %w", file, err)
 		}
 	}
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&limitedWriter{buf: &buf, left: maxFileBytes}, data); err != nil {
-		return "", nil, err
+		return "", nil, 0, err
 	}
-	return target, buf.Bytes(), nil
+	return target, buf.Bytes(), len(raw), nil
 }
 
 // withoutText disables the functions that build text, which could be used to
@@ -295,13 +292,25 @@ var withoutText = func() template.FuncMap {
 	return funcs
 }()
 
+var errOnlyValues = errors.New("templates may only use values and conditions")
+
+// checkPipe rejects variables, which make rendering slower the more there are.
+func checkPipe(pipe *parse.PipeNode) error {
+	if pipe != nil && len(pipe.Decl) > 0 {
+		return errOnlyValues
+	}
+	return nil
+}
+
 // checkNodes allows only text, values, and conditions. Without loops and
 // calls to other templates, rendering takes time in proportion to the
 // template's size.
 func checkNodes(node parse.Node) error {
 	switch n := node.(type) {
-	case nil, *parse.TextNode, *parse.ActionNode, *parse.CommentNode:
+	case nil, *parse.TextNode, *parse.CommentNode:
 		return nil
+	case *parse.ActionNode:
+		return checkPipe(n.Pipe)
 	case *parse.ListNode:
 		if n == nil {
 			return nil
@@ -313,9 +322,9 @@ func checkNodes(node parse.Node) error {
 		}
 		return nil
 	case *parse.IfNode:
-		return errors.Join(checkNodes(n.List), checkNodes(n.ElseList))
+		return errors.Join(checkPipe(n.Pipe), checkNodes(n.List), checkNodes(n.ElseList))
 	default:
-		return fmt.Errorf("templates may only use values and conditions, not %s", node)
+		return errOnlyValues
 	}
 }
 
@@ -336,13 +345,20 @@ func readFile(files fs.FS, name string) (data []byte, err error) {
 
 // checkOutputPath accepts paths that mean the same plain file on every
 // platform. Git runs commands named in a repository's configuration, so nothing
-// may look like one: not .git, and not HEAD, which every bare repository has.
+// may look like one: not .git, and not a file named HEAD, which every bare
+// repository has.
 func checkOutputPath(target string) error {
 	if !fs.ValidPath(target) || !filepath.IsLocal(filepath.FromSlash(target)) {
 		return fmt.Errorf("output path %q is not inside the project", target)
 	}
+	if len(target) > maxPathLength {
+		return fmt.Errorf("output path %.50q... is too long", target)
+	}
+	if strings.EqualFold(path.Base(target), "HEAD") {
+		return fmt.Errorf("output path %q is not allowed", target)
+	}
 	for element := range strings.SplitSeq(target, "/") {
-		if !pathElement.MatchString(element) || strings.EqualFold(element, ".git") || strings.EqualFold(element, "HEAD") {
+		if !pathElement.MatchString(element) || strings.EqualFold(element, ".git") {
 			return fmt.Errorf("output path %q is not allowed", target)
 		}
 	}
@@ -361,4 +377,24 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 	}
 	w.left -= len(p)
 	return w.buf.Write(p)
+}
+
+// CheckClashes reports files that cannot exist side by side on every platform:
+// names that differ only in case, and a file where another needs a directory.
+func CheckClashes(files map[string][]byte) error {
+	names := map[string]string{}
+	for _, file := range slices.Sorted(maps.Keys(files)) {
+		if other, clash := names[strings.ToLower(file)]; clash {
+			return fmt.Errorf("%s and %s differ only in case", other, file)
+		}
+		names[strings.ToLower(file)] = file
+	}
+	for file := range files {
+		for dir := path.Dir(strings.ToLower(file)); dir != "."; dir = path.Dir(dir) {
+			if other, clash := names[dir]; clash {
+				return fmt.Errorf("%s is a file, but %s needs a directory there", other, file)
+			}
+		}
+	}
+	return nil
 }

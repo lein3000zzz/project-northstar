@@ -31,7 +31,7 @@ func (a *answers) complete(ctx context.Context, asker asker, catalog bundle.Cata
 		questions = append(questions, question{
 			title: "Directory", help: "Its name becomes the project's name.", example: "orders", value: &a.dir,
 			validate: func(dir string) error {
-				if dir == "" {
+				if strings.TrimSpace(dir) == "" {
 					return errors.New("a directory is needed, use . for the current one")
 				}
 				dir, err := expandHome(dir)
@@ -50,12 +50,15 @@ func (a *answers) complete(ctx context.Context, asker asker, catalog bundle.Cata
 		}
 		questions = append(questions, q)
 	}
+	answered := a.dir == ""
 	if err := askAll(ctx, asker, questions); err != nil {
 		return err
 	}
-	var err error
-	if a.dir, err = expandHome(a.dir); err != nil {
-		return err
+	if answered {
+		var err error
+		if a.dir, err = expandHome(a.dir); err != nil {
+			return err
+		}
 	}
 
 	lang, err := catalog.Language(a.language)
@@ -124,9 +127,10 @@ func askAll(ctx context.Context, asker asker, questions []question) error {
 	return asker.ask(ctx, questions)
 }
 
-// expandHome does what a shell does with a leading "~", since no shell sees an
-// answer. Creating a directory of that name would be a trap.
+// expandHome does what a shell does with surrounding spaces and a leading "~",
+// since no shell sees an answer. Creating a directory of that name would be a trap.
 func expandHome(dir string) (string, error) {
+	dir = strings.TrimSpace(dir)
 	if !strings.HasPrefix(dir, "~") {
 		return dir, nil
 	}

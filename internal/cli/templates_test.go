@@ -36,7 +36,7 @@ func (p published) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // publish adds a copy of the built-in bundle under another version, with one
-// edit to its manifest template.
+// edit to its catalogue or manifest template.
 func (p published) publish(t *testing.T, version, old, replacement string) {
 	t.Helper()
 	builtIn, err := bundle.Open(templates.FS)
@@ -53,10 +53,10 @@ func (p published) publish(t *testing.T, version, old, replacement string) {
 		if err != nil {
 			return err
 		}
-		switch path.Base(name) {
-		case "bundle.yaml":
+		if path.Base(name) == "bundle.yaml" {
 			data = bytes.Replace(data, []byte("version: "+builtIn.Catalog.Version), []byte("version: "+version), 1)
-		case "northstar.yaml.tmpl":
+		}
+		if base := path.Base(name); base == "bundle.yaml" || base == "northstar.yaml.tmpl" {
 			data = bytes.Replace(data, []byte(old), []byte(replacement), 1)
 		}
 		f, err := w.Create(name)

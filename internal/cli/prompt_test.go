@@ -169,6 +169,9 @@ func TestExpandHome(t *testing.T) {
 			t.Errorf("expandHome(%q) = %q, %v, want %q", dir, got, err, want)
 		}
 	}
+	if got, err := expandHome("  my dir "); err != nil || got != "my dir" {
+		t.Errorf("surrounding spaces: %q, %v", got, err)
+	}
 	if got, err := expandHome("~someone/orders"); err == nil {
 		t.Errorf("~someone became %q", got)
 	}
@@ -187,4 +190,27 @@ func TestHomeInPrompt(t *testing.T) {
 		t.Error(err)
 	}
 	expectNothingCreated(t)
+}
+
+func TestFallbackWhileAsking(t *testing.T) {
+	t.Chdir(t.TempDir())
+	source := published{}
+	source.publish(t, "99.0.0", "values: [fasthttp, nethttp]", "values: [fasthttp]")
+
+	var stdout, stderr bytes.Buffer
+	env := testEnvironment(&stdout, &stderr)
+	env.source.Client.Transport = source
+	env.asker = plainAsker{in: bufio.NewReader(strings.NewReader("example.com/orders\n\n\n")), out: &stderr}
+	code := env.run([]string{"init", "orders", "--no-git", "--lang=go", "--arch=hexagonal", "--http=nethttp"})
+	if code != exitOK || !strings.Contains(stderr.String(), "do not work here, using the built-in") {
+		t.Errorf("exit code %d, stderr %q", code, stderr.String())
+	}
+}
+
+func TestShellQuote(t *testing.T) {
+	for in, want := range map[string]string{"a/b-c": "a/b-c", "my dir": "'my dir'", "a$HOME": "'a$HOME'", "it's": `'it'\''s'`} {
+		if got := shellQuote(in); got != want {
+			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
+		}
+	}
 }
