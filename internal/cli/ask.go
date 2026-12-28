@@ -49,7 +49,8 @@ func (leinAsker) ask(ctx context.Context, questions []question) error {
 func (q question) askLein() error {
 	flag := ask.WithFlag(q.flag)
 	if q.choices == nil {
-		answer, err := ask.Text(q.title, flag, ask.WithDefault(*q.value), ask.WithCheck(q.validate))
+		// Optional, so that validate explains what is wrong with an empty answer.
+		answer, err := ask.Text(q.title, flag, ask.WithOptional(), ask.WithDefault(*q.value), ask.WithCheck(q.validate))
 		if err == nil {
 			*q.value = answer
 		}

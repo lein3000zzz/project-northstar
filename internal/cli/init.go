@@ -193,6 +193,9 @@ func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags
 		if err != nil {
 			// The project itself is complete, so this is not a failure.
 			env.ui.Notice("No git repository was created", err.Error())
+			if cmd.Context().Err() != nil {
+				return lein.ErrCancelled
+			}
 		}
 	}
 	return env.report(result, flags.json, a.dir)
@@ -313,6 +316,9 @@ var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./~:\\-]+$`)
 func shellQuote(s string) string {
 	if shellSafe.MatchString(s) {
 		return s
+	}
+	if quoted := visible(s); quoted != s {
+		return "$'" + strings.ReplaceAll(quoted[1:len(quoted)-1], "'", `\'`) + "'"
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

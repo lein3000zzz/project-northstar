@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/creack/pty"
 
+	"github.com/lein3000zzz/project-northstar/internal/cli"
 	"github.com/lein3000zzz/project-northstar/internal/manifest"
 )
 
@@ -63,24 +65,50 @@ func TestQuestions(t *testing.T) {
 		{"How strictly", enter},
 		{"coding agents?", "y"},
 	}
+	silent, err := net.Listen("tcp", "127.0.0.1:0") // accepts, and never answers
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = silent.Close() })
+	stuck := t.TempDir() // holds a go command that hangs
+	script := "#!/bin/sh\necho go is running >/dev/tty\nexec sleep 30\n"
+	if err := os.WriteFile(filepath.Join(stuck, "go"), []byte(script), 0o700); err != nil { // #nosec G306 -- must be executable
+		t.Fatal(err)
+	}
+	project := filepath.Join(t.TempDir(), "orders")
+	if code := cli.Run([]string{"init", project, "--lang=go", "--arch=hexagonal", "--module=example.com/orders", "--no-git", "--offline"},
+		t.Output(), t.Output()); code != 0 {
+		t.Fatalf("init exited with %d", code)
+	}
+	offline := []string{"init", "--offline", "--no-git"}
+	online := []string{"init", "--no-git"}
+	proxy := []string{"HTTPS_PROXY=http://" + silent.Addr().String()}
+	stuckGo := []string{"PATH=" + stuck + ":" + os.Getenv("PATH")}
+
 	tests := []struct {
 		name   string
+		args   []string
 		env    []string
 		steps  []step
 		signal os.Signal
 		code   int
 	}{
-		{name: "all answered", steps: all},
-		{name: "cancelled", steps: []step{all[0], {"must be lowercase", cancel}}, code: 130},
-		{name: "terminated", steps: []step{{"Which directory?", ""}}, signal: syscall.SIGTERM, code: 143},
-		{name: "plain, cancelled", env: []string{"ACCESSIBLE=1"}, steps: []step{{"Which directory?", cancel}}, code: 130},
-		{name: "plain, input closed", env: []string{"TERM=dumb"}, steps: []step{{"Which directory?", "\x04"}}, code: 130},
+		{name: "all answered", args: offline, steps: all},
+		{name: "cancelled", args: offline, steps: []step{all[0], {"must be lowercase", cancel}}, code: 130},
+		{name: "terminated", args: offline, steps: []step{{"Which directory?", ""}}, signal: syscall.SIGTERM, code: 143},
+		{name: "plain, cancelled", args: offline, env: []string{"ACCESSIBLE=1"}, steps: []step{{"Which directory?", cancel}}, code: 130},
+		{name: "plain, terminated", args: offline, env: []string{"ACCESSIBLE=1"}, steps: []step{{"Which directory?", ""}}, signal: syscall.SIGTERM, code: 143},
+		{name: "plain, input closed", args: offline, env: []string{"TERM=dumb"}, steps: []step{{"Which directory?", "\x04"}}, code: 130},
+		{name: "download cancelled", args: online, env: proxy, steps: []step{{"Looking for newer templates", cancel}}, code: 130},
+		{name: "download terminated", args: online, env: proxy, steps: []step{{"Looking for newer templates", ""}}, signal: syscall.SIGTERM, code: 143},
+		{name: "check cancelled", args: []string{"check", project}, env: stuckGo, steps: []step{{"go is running", cancel}}, code: 130},
+		{name: "check terminated", args: []string{"check", project}, env: stuckGo, steps: []step{{"go is running", ""}}, signal: syscall.SIGTERM, code: 143},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
-			cmd := exec.CommandContext(t.Context(), binary, "init", "--offline", "--no-git") // #nosec G204 -- built above
+			cmd := exec.CommandContext(t.Context(), binary, tt.args...) // #nosec G204 -- built above
 			cmd.Dir = dir
 			cmd.Env = append(append(os.Environ(), "CI=", "TERM=xterm-256color"), tt.env...)
 			terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 100})

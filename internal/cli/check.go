@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/lein3000zzz/lein3000-ui-cli-go/lein"
 	"github.com/spf13/cobra"
@@ -38,6 +40,7 @@ func newCheck(env environment) *cobra.Command {
 				err = writeJSON(env.stdout, result)
 			} else {
 				result.print(env.ui)
+				err = env.ui.Err()
 			}
 			if err == nil && !result.OK {
 				err = errViolations
@@ -126,7 +129,7 @@ func (r checkResult) print(ui *lein.Printer) {
 	}
 	var out strings.Builder
 	for _, v := range r.Violations {
-		out.WriteString(v.File)
+		out.WriteString(visible(v.File))
 		if v.Line > 0 {
 			fmt.Fprintf(&out, ":%d", v.Line)
 		}
@@ -139,6 +142,14 @@ func (r checkResult) print(ui *lein.Printer) {
 	fmt.Fprintf(&out, "\n%d %s of the %s architecture in %s. The rules are in its %s.\n",
 		len(r.Violations), noun, r.Architecture, r.Directory, manifest.FileName)
 	ui.Printf("%s", out.String())
+}
+
+// visible quotes a name if printing it would drop characters.
+func visible(name string) string {
+	if strings.ContainsFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return strconv.Quote(name)
+	}
+	return name
 }
 
 func writeJSON(w io.Writer, v any) error {

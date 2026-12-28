@@ -63,8 +63,13 @@ func loadTemplates(ctx context.Context, source fetch.Source, pinned string, offl
 // loadTemplates shows a person that something is going on meanwhile.
 func (env environment) loadTemplates(ctx context.Context, pinned string, offline, quiet bool) (b *bundle.Bundle, reason, err error) {
 	if env.asker != nil && !offline && !quiet {
-		loading := env.ui.Loading("Looking for newer templates")
-		defer loading.Done()
+		const text = "Looking for newer templates"
+		if _, plain := env.asker.(plainAsker); plain {
+			env.ui.Log(text)
+		} else {
+			loading := env.ui.Loading(text)
+			defer loading.Done()
+		}
 	}
 	return loadTemplates(ctx, env.source, pinned, offline)
 }

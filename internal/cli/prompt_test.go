@@ -210,7 +210,7 @@ func TestFallbackWhileAsking(t *testing.T) {
 }
 
 func TestShellQuote(t *testing.T) {
-	for in, want := range map[string]string{"a/b-c": "a/b-c", "my dir": "'my dir'", "a$HOME": "'a$HOME'", "it's": `'it'\''s'`} {
+	for in, want := range map[string]string{"a/b-c": "a/b-c", "my dir": "'my dir'", "a$HOME": "'a$HOME'", "it's": `'it'\''s'`, "a\tb's": `$'a\tb\'s'`} {
 		if got := shellQuote(in); got != want {
 			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
 		}

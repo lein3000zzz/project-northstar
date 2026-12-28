@@ -70,11 +70,12 @@ func (env environment) run(args []string) int {
 	root.SetArgs(args)
 	root.SetIn(env.stdin)
 	root.SetOut(env.stdout)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := untilSignal()
 	defer stop()
-	// A second signal ends the process at once, should the first be ignored.
-	context.AfterFunc(ctx, stop)
 	err := root.ExecuteContext(ctx)
+	if err != nil && ctx.Err() != nil {
+		err = context.Cause(ctx) // whatever failed, it failed because of the signal
+	}
 	if errors.Is(err, errViolations) {
 		return exitViolations
 	}
@@ -83,6 +84,28 @@ func (env environment) run(args []string) int {
 		return exitError // 1 has a meaning of its own here
 	}
 	return code
+}
+
+// untilSignal returns a context that ends at the first signal to stop, with
+// lein.ErrCancelled or lein.ErrTerminated as its cause. A second signal ends the
+// process at once, should the first be ignored.
+func untilSignal() (ctx context.Context, stop func()) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		defer signal.Stop(signals)
+		select {
+		case <-ctx.Done():
+		case s := <-signals:
+			if s == syscall.SIGTERM {
+				cancel(lein.ErrTerminated)
+			} else {
+				cancel(lein.ErrCancelled)
+			}
+		}
+	}()
+	return ctx, func() { cancel(nil) }
 }
 
 func newRoot(env environment) *cobra.Command {
