@@ -39,6 +39,7 @@ func TestParseRejects(t *testing.T) {
 		{"project root as a path", "internal/domain", ".", "not a plain directory path"},
 		{"shared path", "internal/domain", "internal/app", "overlaps with layer app"},
 		{"nested path", "internal/domain", "internal/app/domain", "overlaps with layer app"},
+		{"path around another", "internal/domain", "internal", "overlaps with layer app"},
 		{"confined to nowhere", "[internal/app]", "[]", "list at least one directory"},
 		{"second document", "net/http: [internal/app]\n", "net/http: [internal/app]\n---\nschema: 1\n", "single YAML document"},
 	}
@@ -52,6 +53,13 @@ func TestParseRejects(t *testing.T) {
 				t.Errorf("err = %v, want it to contain %q", err, tt.want)
 			}
 		})
+	}
+}
+
+func TestParseAcceptsSimilarPaths(t *testing.T) {
+	data := strings.Replace(valid, "path: internal/domain", "path: internal/app2", 1)
+	if _, err := Parse([]byte(data)); err != nil {
+		t.Error(err)
 	}
 }
 

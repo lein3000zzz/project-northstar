@@ -110,6 +110,39 @@ func TestRules(t *testing.T) {
 			"internal/domain/_impl/h.go": "package impl\n" + http, domain: "package domain\nimport _ \"example.com/x/internal/domain/_impl\"\n",
 		}, []string{"layout internal/domain/x.go:2"}},
 		{"module inside a layer", map[string]string{"internal/adapters/pay/go.mod": "module pay.example\n"}, []string{"layout internal/adapters/pay"}},
+		{"module around the layers", map[string]string{"internal/go.mod": "module core.example\n"}, []string{
+			"layout cmd/x/main.go:2", "layout internal/adapters", "layout internal/app", "layout internal/domain",
+		}},
+		{"module outside every layer, imported by one", map[string]string{
+			"bridge/go.mod": "module bridge.example\n", "bridge/b.go": "package bridge\n",
+			"internal/adapters/web/x.go": "package web\nimport _ \"bridge.example/sub\"\n",
+		}, []string{"import internal/adapters/web/x.go:2"}},
+		{"project under a second name", map[string]string{
+			"go.mod":                     "module example.com/x\nrequire example.com v0.0.0\nreplace example.com => ./\n",
+			"internal/adapters/web/x.go": "package web\nimport _ \"example.com/internal/adapters/disk\"\n",
+		}, []string{"import internal/adapters/web/x.go:2"}},
+		{"project under a second name in go.work", map[string]string{
+			"go.work":                    "go 1.27.0\nuse .\nreplace alias.example => ./\n",
+			"internal/adapters/web/x.go": "package web\nimport _ \"alias.example/internal/adapters/disk\"\n",
+		}, []string{"import internal/adapters/web/x.go:2"}},
+		{"library that shares a prefix with a local module", map[string]string{
+			"go.mod":                     "module example.com/x\nrequire bridge.example/lib v1.0.0\n",
+			"bridge/go.mod":              "module bridge.example\n",
+			"internal/adapters/web/x.go": "package web\nimport _ \"bridge.example/lib/y\"\n",
+		}, nil},
+		{"library replaced by a fork", map[string]string{
+			"go.mod":                     "module example.com/x\nrequire example.org/z v1.0.0\nreplace example.org/z => example.net/fork v1.0.0\n",
+			"internal/adapters/web/x.go": "package web\nimport _ \"example.org/z\"\n",
+		}, nil},
+		{"directory ignored in go.mod", map[string]string{
+			"go.mod": "module example.com/x\nignore ./web/dist\nignore node_modules\n", "web/dist/x.go": "package x\n", "ui/node_modules/y/y.go": "package y\n",
+		}, nil},
+		{"layer ignored in go.mod", map[string]string{
+			"go.mod": "module example.com/x\nignore ./internal/domain\n", domain: "package domain\n" + http,
+		}, []string{"confine internal/domain/x.go:2"}},
+		{"parent of the layers ignored in go.mod", map[string]string{"go.mod": "module example.com/x\nignore internal\n"}, []string{
+			"layout cmd/x/main.go:2", "layout internal/adapters", "layout internal/app", "layout internal/domain",
+		}},
 		{"module outside every layer", map[string]string{"tools/go.mod": "module tools\n", "tools/t.go": "package tools\n"}, nil},
 
 		// Confined packages.
@@ -127,6 +160,9 @@ func TestRules(t *testing.T) {
 		// Isolated layers.
 		{"parts import each other", map[string]string{"internal/adapters/web/x.go": "package web\n" + disk}, []string{"isolate internal/adapters/web/x.go:2"}},
 		{"parts share code through the root", map[string]string{"internal/adapters/shared.go": "package adapters\n" + disk}, []string{"isolate internal/adapters/shared.go:2"}},
+		{"part uses the root", map[string]string{
+			"internal/adapters/shared.go": "package adapters\n", "internal/adapters/web/x.go": "package web\nimport _ \"example.com/x/internal/adapters\"\n",
+		}, nil},
 		{"external test of the same part", map[string]string{"internal/adapters/disk/x_test.go": "package disk_test\n" + disk}, nil},
 		{"module block in go.mod", map[string]string{
 			"go.mod": "module (\n\texample.com/x\n)\n", "internal/adapters/web/x.go": "package web\n" + disk,
@@ -137,6 +173,7 @@ func TestRules(t *testing.T) {
 			"go.mod": "module example.com/x\ngo 1.27.0\nrequire example.org/lib v1.0.0\n", "vendor/modules.txt": "",
 		}, nil},
 		{"vendored code", map[string]string{"vendor/example.com/y/y.go": "package y\n" + http}, nil},
+		{"directory named vendor in a layer", map[string]string{"internal/domain/vendor/x.go": "package vendor\n" + http}, []string{"confine internal/domain/vendor/x.go:2"}},
 		{"ignored directory", map[string]string{"_scratch/y.go": "package y\n" + http}, nil},
 		{"ignored file", map[string]string{"internal/domain/_draft.go": "package y\n" + http}, nil},
 		{"broken test data", map[string]string{"internal/domain/testdata/y.go": "not Go"}, nil},
@@ -171,10 +208,18 @@ func TestLinksCannotHideCode(t *testing.T) {
 		link(t, "impl.txt", filepath.Join(root, "internal", "domain", "x.go"))
 		expect(t, root, m, "layout internal/domain/x.go")
 	})
+	t.Run("directory without code", func(t *testing.T) {
+		m := goManifest()
+		root := project(t, m, map[string]string{"fixtures/a.json": "{}"})
+		link(t, filepath.Join(root, "fixtures"), filepath.Join(root, "internal", "domain", "fixtures"))
+		expect(t, root, m)
+	})
 	t.Run("directory in a layer", func(t *testing.T) {
 		m := goManifest()
 		root := project(t, m, nil)
-		link(t, t.TempDir(), filepath.Join(root, "internal", "domain", "helper"))
+		target := t.TempDir()
+		write(t, target, "deep/x.go", bad)
+		link(t, target, filepath.Join(root, "internal", "domain", "helper"))
 		expect(t, root, m, "layout internal/domain/helper")
 	})
 	t.Run("whole layer", func(t *testing.T) {
@@ -185,11 +230,11 @@ func TestLinksCannotHideCode(t *testing.T) {
 			t.Fatal(err)
 		}
 		link(t, filepath.Join("..", "moved"), dir)
-		violations, err := Run(t.Context(), root, m)
+		violations, err := checkLayers(root, m)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := summarize(violations); !slices.Contains(got, "layout internal/domain") {
+		if got := summarize(violations); !slices.Equal(got, []string{"layout internal/domain"}) {
 			t.Errorf("violations = %q", got)
 		}
 	})
@@ -209,6 +254,33 @@ func TestMissingLayerAndConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect(t, root, m, "config "+guard.GoArchLintFile, "layout internal/ports")
+}
+
+func TestLayerIsAFile(t *testing.T) {
+	m := goManifest()
+	m.Layers["ports"] = manifest.Layer{Path: "internal/ports"}
+	expect(t, project(t, m, map[string]string{"internal/ports": ""}), m, "layout internal/ports")
+}
+
+func TestUnreadableDirectory(t *testing.T) {
+	m := goManifest()
+	root := project(t, m, map[string]string{"data/x": "", "internal/domain/sub/x.go": "package sub\n"})
+	lock := func(dir string) {
+		t.Helper()
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) // #nosec G302 -- a directory
+		if _, err := os.ReadDir(dir); err == nil {
+			t.Skip("permissions do not apply here")
+		}
+	}
+	lock(filepath.Join(root, "data"))
+	expect(t, root, m)
+	lock(filepath.Join(root, "internal", "domain", "sub"))
+	if _, err := Run(t.Context(), root, m); !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("err = %v, want %v", err, fs.ErrPermission)
+	}
 }
 
 func TestMisspelledConfineEntry(t *testing.T) {
@@ -232,11 +304,15 @@ func TestLineEndingsDoNotMatter(t *testing.T) {
 
 // The environment is set up for building the project, not for this check.
 func TestEnvironmentDoesNotMatter(t *testing.T) {
-	t.Setenv("GOFLAGS", "-mod=vendor")
-	t.Setenv("GOOS", "plan9")
-	t.Setenv("GO111MODULE", "off")
-	m := goManifest()
-	expect(t, project(t, m, nil), m)
+	for name, value := range map[string]string{
+		"GOFLAGS": "-mod=vendor", "GOOS": "nonsense", "GOARCH": "nonsense", "GO111MODULE": "off", "GOWORK": "/nonsense/go.work",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, value)
+			m := goManifest()
+			expect(t, project(t, m, nil), m)
+		})
+	}
 }
 
 // A check that could not run must never look like a check that passed.
@@ -248,7 +324,7 @@ func TestFailsWhenItCannotCheck(t *testing.T) {
 	}{
 		{"guard is none", func(_ *testing.T, _ string, m *manifest.Manifest) { m.Guard = manifest.GuardNone }, "nothing to check"},
 		{"unknown language", func(_ *testing.T, _ string, m *manifest.Manifest) { m.Language = "cobol" }, "cobol"},
-		{"go.mod without a module", func(t *testing.T, root string, _ *manifest.Manifest) { write(t, root, "go.mod", "go 1.27.0\n") }, "missing module declaration"},
+		{"go.mod without a module", func(t *testing.T, root string, _ *manifest.Manifest) { write(t, root, "go.mod", "go 1.27.0\n") }, "does not declare a module"},
 		{"no Go files", func(t *testing.T, root string, _ *manifest.Manifest) {
 			for _, dir := range []string{"cmd", "internal"} {
 				if err := os.RemoveAll(filepath.Join(root, dir)); err != nil {

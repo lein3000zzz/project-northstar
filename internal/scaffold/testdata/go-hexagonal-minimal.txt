@@ -318,11 +318,14 @@ layers:
     external: ["*"]
 
 # Packages that may only be imported below the listed directories. An entry
-# covers the packages below it too, unless it ends in "$".
+# covers the packages below it too, unless it ends in "$". "C" is cgo.
 confine:
+  C: [internal/adapters, cmd]
+  crypto/tls: [internal/adapters, cmd]
   database/sql: [internal/adapters, cmd]
   github.com/fasthttp/router: [internal/adapters/http]
   github.com/valyala/fasthttp: [internal/adapters/http]
+  log/syslog: [internal/adapters, cmd]
   net$: [internal/adapters, cmd]
   net/http: [internal/adapters, cmd]
   net/rpc: [internal/adapters, cmd]

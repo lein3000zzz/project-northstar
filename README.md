@@ -21,6 +21,17 @@ The rules live in the project's `northstar.yaml`. After changing them, run
 | `lint` | Import rules checked by existing linters, in `make lint` and CI |
 | `full` (default) | The same, plus `northstar check`, which also catches adapters that import each other, imports hidden from the linters, and changes to the generated configuration |
 
+Every Go file must belong to a layer, tests included, so directories you add
+yourself need one too. For example, to add end-to-end tests:
+
+```yaml
+layers:
+  test:
+    path: test
+    may_import: ["*"]
+    external: ["*"]
+```
+
 `northstar.yaml` is the source of truth, so `check` cannot tell whether a change
 to it was intended. Review those changes like you would review code.
 

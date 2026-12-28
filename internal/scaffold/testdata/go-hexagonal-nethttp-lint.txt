@@ -135,9 +135,9 @@ linters:
             - '!${base-path}/internal/adapters/**'
             - '!${base-path}/cmd/**'
           deny:
-            - pkg: database/sql$
+            - pkg: C$
               desc: only allowed in internal/adapters, cmd
-            - pkg: database/sql/
+            - pkg: C/
               desc: only allowed in internal/adapters, cmd
         confine-2:
           files:
@@ -145,9 +145,39 @@ linters:
             - '!${base-path}/internal/adapters/**'
             - '!${base-path}/cmd/**'
           deny:
-            - pkg: net$
+            - pkg: crypto/tls$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: crypto/tls/
               desc: only allowed in internal/adapters, cmd
         confine-3:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: database/sql$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: database/sql/
+              desc: only allowed in internal/adapters, cmd
+        confine-4:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: log/syslog$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: log/syslog/
+              desc: only allowed in internal/adapters, cmd
+        confine-5:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: net$
+              desc: only allowed in internal/adapters, cmd
+        confine-6:
           files:
             - $all
             - '!${base-path}/internal/adapters/**'
@@ -157,7 +187,7 @@ linters:
               desc: only allowed in internal/adapters, cmd
             - pkg: net/http/
               desc: only allowed in internal/adapters, cmd
-        confine-4:
+        confine-7:
           files:
             - $all
             - '!${base-path}/internal/adapters/**'
@@ -167,7 +197,7 @@ linters:
               desc: only allowed in internal/adapters, cmd
             - pkg: net/rpc/
               desc: only allowed in internal/adapters, cmd
-        confine-5:
+        confine-8:
           files:
             - $all
             - '!${base-path}/internal/adapters/**'
@@ -177,7 +207,7 @@ linters:
               desc: only allowed in internal/adapters, cmd
             - pkg: net/smtp/
               desc: only allowed in internal/adapters, cmd
-        confine-6:
+        confine-9:
           files:
             - $all
             - '!${base-path}/internal/adapters/**'
@@ -187,7 +217,7 @@ linters:
               desc: only allowed in internal/adapters, cmd
             - pkg: os/exec/
               desc: only allowed in internal/adapters, cmd
-        confine-7:
+        confine-10:
           files:
             - $all
             - '!${base-path}/internal/adapters/**'
@@ -197,7 +227,7 @@ linters:
               desc: only allowed in internal/adapters, cmd
             - pkg: plugin/
               desc: only allowed in internal/adapters, cmd
-        confine-8:
+        confine-11:
           files:
             - $all
             - '!${base-path}/internal/adapters/**'
@@ -894,9 +924,12 @@ layers:
     external: ["*"]
 
 # Packages that may only be imported below the listed directories. An entry
-# covers the packages below it too, unless it ends in "$".
+# covers the packages below it too, unless it ends in "$". "C" is cgo.
 confine:
+  C: [internal/adapters, cmd]
+  crypto/tls: [internal/adapters, cmd]
   database/sql: [internal/adapters, cmd]
+  log/syslog: [internal/adapters, cmd]
   net$: [internal/adapters, cmd]
   net/http: [internal/adapters, cmd]
   net/rpc: [internal/adapters, cmd]

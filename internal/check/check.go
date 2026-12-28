@@ -50,11 +50,7 @@ func Run(ctx context.Context, root string, m *manifest.Manifest) ([]Violation, e
 	var found []Violation
 	switch m.Language {
 	case "go":
-		std, err := goStandardLibrary(ctx, root)
-		if err != nil {
-			return nil, err
-		}
-		found, err = checkGo(root, m, std)
+		found, err = checkGo(ctx, root, m)
 		if err != nil {
 			return nil, err
 		}
