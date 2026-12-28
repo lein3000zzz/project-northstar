@@ -10,6 +10,9 @@ import (
 
 // Run executes the command line and returns the process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
+	if args == nil {
+		args = []string{} // cobra reads os.Args when given nil
+	}
 	root := newRoot()
 	root.SetArgs(args)
 	root.SetOut(stdout)
