@@ -3,18 +3,30 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/lein3000zzz/project-northstar/internal/fetch"
 )
 
 func run(t *testing.T, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
 	var out, errOut bytes.Buffer
-	code = Run(args, &out, &errOut)
+	code = testEnvironment(&out, &errOut).run(args)
 	return code, out.String(), errOut.String()
+}
+
+// testEnvironment never reaches the network: its source has nothing to offer.
+func testEnvironment(stdout, stderr io.Writer) environment {
+	return environment{
+		stdin: strings.NewReader(""), stdout: stdout, stderr: stderr,
+		source: fetch.Source{URL: "https://templates.invalid", Client: &http.Client{Transport: published(nil)}},
+	}
 }
 
 func initArgs(dir string, extra ...string) []string {
@@ -78,8 +90,8 @@ func TestInitErrors(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"nothing chosen", []string{"init", "orders"}, "missing --lang and --arch"},
-		{"no module", []string{"init", "orders", "-l", "go", "-a", "hexagonal"}, "--module"},
+		{"nothing chosen", []string{"init", "orders"}, "missing --lang and --arch and --module"},
+		{"no module", []string{"init", "orders", "-l", "go", "-a", "hexagonal"}, "missing --module"},
 		{"unusable directory name", initArgs("My Orders"), "set one with --name"},
 		{"directory in use", initArgs(full, "--name", "orders"), "is not empty (found notes.txt)"},
 		{"directory in use, dry run", initArgs(full, "--name", "orders", "--dry-run"), "is not empty"},

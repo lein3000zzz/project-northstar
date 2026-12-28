@@ -58,6 +58,9 @@ func (p *Project) Paths() []string { return slices.Sorted(maps.Keys(p.Files)) }
 
 const agentsFile = "AGENTS.md"
 
+// ErrBundle means the templates are at fault, not the request.
+var ErrBundle = errors.New("the templates cannot be used")
+
 var (
 	projectName = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 	// reservedName matches names that mean something else as a directory or
@@ -129,22 +132,22 @@ func Generate(b *bundle.Bundle, req Request) (*Project, error) {
 		Northstar:    req.Northstar,
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrBundle, err)
 	}
 	if err := applyAgents(files, req); err != nil {
 		return nil, err
 	}
 	m, err := manifest.Parse(files[manifest.FileName])
 	if err != nil {
-		return nil, fmt.Errorf("template bundle %s: %w", b.Catalog.Version, err)
+		return nil, fmt.Errorf("%w: %w", ErrBundle, err)
 	}
 	if m.Language != req.Language || m.Architecture != req.Architecture || m.Guard != req.Guard ||
 		!maps.Equal(m.Options, options) {
-		return nil, fmt.Errorf("template bundle %s: its manifest does not match the request", b.Catalog.Version)
+		return nil, fmt.Errorf("%w: their manifest does not match the request", ErrBundle)
 	}
 	guards, err := guard.Files(m)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrBundle, err)
 	}
 	maps.Copy(files, guards)
 	return &Project{Manifest: m, Files: files}, nil

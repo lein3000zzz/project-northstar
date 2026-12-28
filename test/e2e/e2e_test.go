@@ -34,7 +34,7 @@ func TestGeneratedProjects(t *testing.T) {
 			t.Parallel()
 			dir := filepath.Join(t.TempDir(), "orders")
 			args := append([]string{
-				"init", dir, "--lang=go", "--arch=hexagonal", "--module=example.com/orders", "--no-git",
+				"init", dir, "--lang=go", "--arch=hexagonal", "--module=example.com/orders", "--no-git", "--offline",
 			}, tt.flags...)
 			if code := cli.Run(args, t.Output(), t.Output()); code != 0 {
 				t.Fatalf("init exited with %d", code)
@@ -87,7 +87,7 @@ func TestRulesFire(t *testing.T) {
 			t.Parallel()
 			dir := filepath.Join(t.TempDir(), "orders")
 			if code := cli.Run([]string{
-				"init", dir, "--lang=go", "--arch=hexagonal", "--module=" + module, "--no-git",
+				"init", dir, "--lang=go", "--arch=hexagonal", "--module=" + module, "--no-git", "--offline",
 			}, t.Output(), t.Output()); code != 0 {
 				t.Fatalf("init exited with %d", code)
 			}

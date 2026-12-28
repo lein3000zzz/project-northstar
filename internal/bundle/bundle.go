@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"path"
@@ -85,7 +86,7 @@ type Bundle struct {
 
 // Open reads and validates the bundle rooted at files.
 func Open(files fs.FS) (*Bundle, error) {
-	raw, err := fs.ReadFile(files, catalogFile)
+	raw, err := readFile(files, catalogFile)
 	if err != nil {
 		return nil, fmt.Errorf("open template bundle: %w", err)
 	}
@@ -224,7 +225,7 @@ func (b *Bundle) renderFile(root, file string, data Data) (string, []byte, error
 	if err := checkOutputPath(target); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", file, err)
 	}
-	raw, err := fs.ReadFile(b.files, file)
+	raw, err := readFile(b.files, file)
 	if err != nil {
 		return "", nil, err
 	}
@@ -237,6 +238,21 @@ func (b *Bundle) renderFile(root, file string, data Data) (string, []byte, error
 		return "", nil, err
 	}
 	return target, buf.Bytes(), nil
+}
+
+// readFile reads a file of limited size. Archives can claim one size and
+// deliver another.
+func readFile(files fs.FS, name string) (data []byte, err error) {
+	f, err := files.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	data, err = io.ReadAll(io.LimitReader(f, maxFileBytes+1))
+	if err == nil && len(data) > maxFileBytes {
+		err = fmt.Errorf("%s is larger than %d bytes", name, maxFileBytes)
+	}
+	return data, err
 }
 
 // checkOutputPath accepts paths that mean the same plain file on every
