@@ -2,6 +2,6 @@
 
 Entities, value objects, and business rules.
 
-- Use no other crates, and nothing that does I/O.
+- Use no other crates, and nothing that does I/O, in tests as well.
 - Make invalid values impossible to build: keep fields private and validate in constructors.
 - Return error types declared here, so that callers can match them.

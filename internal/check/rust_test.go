@@ -154,6 +154,21 @@ func TestRustLinks(t *testing.T) {
 	expect(t, root, m, "layout crates/domain/src/app", "layout crates/domain/src/x.rs")
 }
 
+func TestRustLinksWithoutCode(t *testing.T) {
+	m := rustManifest()
+	root := rustFiles(t, m, map[string]string{"store/a/index.js": "", "store/b/c/x.rs": ""})
+	ui := filepath.Join(root, "crates", "adapters", "web", "ui")
+	if err := os.MkdirAll(ui, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	link(t, filepath.Join(root, "store", "a"), filepath.Join(ui, "a"))
+	link(t, filepath.Join(root, "store", "a", "index.js"), filepath.Join(root, "store", "a", "bin"))
+	link(t, filepath.Join(root, "store", "a"), filepath.Join(root, "store", "a", "loop"))
+	expect(t, root, m, "layout store/b/c/x.rs")
+	link(t, filepath.Join(root, "store", "b"), filepath.Join(root, "store", "a", "b"))
+	expect(t, root, m, "layout crates/adapters/web/ui/a", "layout store/b/c/x.rs")
+}
+
 func TestRustFailsWhenItCannotCheck(t *testing.T) {
 	for name, content := range map[string]string{
 		"no Cargo.toml": "", "broken Cargo.toml": "[", "no code": "[workspace]\n",
@@ -190,7 +205,9 @@ func TestRustCrateOutsideTheProject(t *testing.T) {
 	root := rustFiles(t, m, map[string]string{
 		"crates/adapters/disk/Cargo.toml": crate("disk", "other = { path = '"+other+"' }"),
 	})
-	expect(t, root, m, "import crates/adapters/disk/Cargo.toml")
+	expect(t, root, m) // like any other crate, which this layer may use
+	write(t, root, "crates/domain/Cargo.toml", crate("domain", "other = { path = '"+other+"' }"))
+	expect(t, root, m, "import crates/domain/Cargo.toml")
 }
 
 func TestRustAllowsAnyCrateForTests(t *testing.T) {

@@ -167,14 +167,16 @@ func (p *rustProject) checkCrate(crate cargoPackage, used map[string]bool) {
 			target, ok := p.relative(dependency.Path)
 			switch {
 			case layer == "":
-			case !ok:
-				report(RuleImport, "layer %s may not depend on %s, which is outside the project", layer, dependency.Name)
-			default:
+			case ok:
 				p.between(dir, target, dependency.Name, report)
 			}
-			continue
+			if ok || layer == "" {
+				continue
+			}
+			// A crate outside the project, such as another part of a larger
+			// workspace, is third-party code to it.
 		}
-		if p.names[dependency.Name] {
+		if dependency.Path == "" && p.names[dependency.Name] {
 			report(RuleImport, "%s is a crate of this project; depend on it by path, so that its layer is known", dependency.Name)
 			continue
 		}

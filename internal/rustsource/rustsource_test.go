@@ -32,6 +32,8 @@ func TestRead(t *testing.T) {
 		{"std handed on", "m!(std); m!(a, { std });", []string{"1 std", "1 std"}},
 		{"std of this crate", "use crate::std::fs; self::std::env::var(a); super::std::fs", []string{"1 std::fs", "1 std::env::var", "1 std::fs"}},
 		{"std as a variable", "let a = std as f64; println!(\"{}\", std); assert!(std > 1.0); f(std);", nil},
+		{"std after a range", "0..std::env::args(); a[..::std::fs::b]; a.std; b.std::c", []string{"1 std::env::args", "1 std::fs::b"}},
+		{"std after a lifetime", "fn a<'b>(c: &'b ::std::fs::File) {}", []string{"1 std::fs::File"}},
 		{"std declared", "extern crate std;", nil},
 		{"macros of std", `std::env!("A"); std::println!("b");`, nil},
 		{"invisible white space", "std\u200E::\u200Ffs", []string{"1 std::fs"}},
@@ -53,11 +55,12 @@ func TestRead(t *testing.T) {
 		{"other attributes", `#[utoipa::path(get, path = "/a")] #[serde(rename = "b")] fn path() { let path = "c"; }`, nil},
 		{"include", `include!("a.rs"); std::include!["b.rs"]; include! { "c.rs" }`, []string{"1 <a.rs>", "1 <b.rs>", "1 <c.rs>"}},
 		{"include generated code", `include!(concat!(env!("OUT_DIR"), "/a.rs"));`, []string{"1 <generated>"}},
+		{"include generated code by parts", `include!(concat!(env!("OUT_DIR"), "/", "a.rs",)); include!(concat!(env!("OUT_DIR"), "/.", "./a.rs"))`, []string{"1 <generated>", "1 <>"}},
 		{"include computed", `include!(concat!("a", ".rs")); include!(concat!(env!("OUT_DIR"), "/../a.rs"));`, []string{"1 <>", "1 <>"}},
 		{"include renamed", "use std::include as i; use std::{include as j};", []string{"1 std::include", "1 std::include", "1 <>", "1 <>"}},
 		{"other macros", `include_str!("../a"); include_bytes!("../b"); fn include() {} self.include(); Self::include(1); use crate::{include}; include != 1`, nil},
 		{"include handed on", `m!(include, "a.rs");`, []string{"1 <>"}},
-		{"module path handed on", `m!(path = "../a.rs"); m! { let path = "b"; } info!(path = "c"); m!(path = "/tasks/{id}"); m!(path = "");`, []string{"1 <../a.rs>"}},
+		{"module path handed on", `m!(path = "../a.rs"); m! { let path = "b.rs"; } log!(path = "c.rs"); m!(path = "/tasks/{id}"); m!(path = "d.toml");`, []string{"1 <../a.rs>"}},
 		{"attribute from a variable", `macro_rules! a { ($b:ident) => { #[$b = "../a.rs"] mod c; } }`, []string{"1 <>"}},
 	}
 	for _, tt := range tests {
@@ -106,7 +109,7 @@ func TestReadStdAfterAnyKeyword(t *testing.T) {
 
 func TestReadProblems(t *testing.T) {
 	for source, want := range map[string]int{
-		`macro_rules! concat { () => {} }`: 1, `macro_rules! env { () => {} }`: 1, `macro_rules! include { () => {} }`: 1, "use crate::a as include;": 1,
+		`macro_rules! concat { () => {} }`: 1, `macro_rules! env { () => {} }`: 1, `macro_rules! include { () => {} }`: 1, "use crate::a as include;": 1, "use environment as env;": 0, `println!("cargo::rustc-env=PROTO_OUT_DIR=a")`: 0,
 		`println!("cargo::rustc-env=OUT_DIR=a");`: 1, `println!("cargo::rustc-env=OUT_DIR=a\n");`: 1, `r"OUT_DIR=a"`: 1,
 		`macro_rules! a { () => { concat!("b") } }`: 0, `env!("OUT_DIR")`: 0, "use std::env;": 0,
 	} {

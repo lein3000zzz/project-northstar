@@ -127,12 +127,17 @@ func part(layer, dir string) string {
 }
 
 // leadsToCode reports whether a link points to a directory that contains code,
-// or may lead to some through another link.
+// perhaps through other links.
 func leadsToCode(name string, isCode func(file string) bool) bool {
+	return followLink(name, isCode, map[string]bool{})
+}
+
+func followLink(name string, isCode func(file string) bool, seen map[string]bool) bool {
 	target, err := filepath.EvalSymlinks(name)
-	if err != nil {
-		return false // The language cannot follow it either.
+	if err != nil || seen[target] {
+		return false // The language cannot follow it either, or it is known.
 	}
+	seen[target] = true
 	info, err := os.Stat(target)
 	if err != nil || !info.IsDir() {
 		return false
@@ -141,7 +146,7 @@ func leadsToCode(name string, isCode func(file string) bool) bool {
 		if err != nil {
 			return err
 		}
-		if isCode(path.Base(filepath.ToSlash(name))) || (!entry.IsDir() && !entry.Type().IsRegular()) {
+		if isCode(path.Base(filepath.ToSlash(name))) || (entry.Type()&fs.ModeSymlink != 0 && followLink(name, isCode, seen)) {
 			return fs.ErrExist
 		}
 		return nil

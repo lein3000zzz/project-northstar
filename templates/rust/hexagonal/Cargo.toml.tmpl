@@ -27,8 +27,7 @@ ports = { path = "crates/ports" }
 
 axum = "0.8.9"
 http-body-util = "0.1.5"
-hyper = { version = "1.13.1", features = ["http1", "server"] }
-hyper-util = { version = "0.1.22", features = ["http1", "server-graceful", "service", "tokio"] }
+hyper-util = { version = "0.1.22", features = ["http1", "server-auto", "server-graceful", "service", "tokio"] }
 serde = { version = "1.0.230", features = ["derive"] }
 [[- if .Example ]]
 serde_json = "1.0.157"

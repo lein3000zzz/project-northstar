@@ -3,7 +3,6 @@
 package rustsource
 
 import (
-	"path"
 	"slices"
 	"strings"
 	"unicode"
@@ -92,14 +91,14 @@ func (r *reader) at(i int) {
 	t, before, next := r.tokens[i], r.get(i-1), r.get(i+1)
 	switch {
 	case t.kind == word && slices.Contains(trustedMacros, t.value) &&
-		((before.is("!") && r.get(i-2).is("macro_rules")) || (before.is("as") && r.inUse(i))):
+		((before.is("!") && r.get(i-2).is("macro_rules")) || (before.is("as") && !t.is("env") && r.inUse(i))): // "env" is a likely name for a module
 		r.found.Problems = append(r.found.Problems, Problem{
 			Text: "this gives " + t.value + "! another meaning, which hides what other code includes; use another name", Line: t.line,
 		})
 	case t.is("std"):
 		// "a::std", "a.std" and "'std" are something else. "::std" is not, and
 		// "crate::std" can be the same thing.
-		if before.is(".") || before.is("'") || (before.is("::") && r.get(i-2).kind == word && !isKeyword(r.get(i-2).value)) {
+		if r.isMember(i) || before.is("'") || (before.is("::") && r.isSegment(i-2)) {
 			return
 		}
 		// Alone, it can be a variable, such as a standard deviation.
@@ -110,7 +109,7 @@ func (r *reader) at(i int) {
 	case t.is("include"):
 		ofStd := before.is("::") && isRoot(r.get(i-2))
 		switch {
-		case before.is("."):
+		case r.isMember(i):
 		case next.is("!") && isOpening(r.get(i+2)):
 			r.include(i)
 		case ofStd, r.inUse(i) && r.isUseOfStd(i), r.isPassed(i):
@@ -119,7 +118,7 @@ func (r *reader) at(i int) {
 		}
 	case t.is("path") && next.is("="):
 		file := r.get(i + 2)
-		passed := r.isPassed(i) && !before.is("let") && !before.is("mut") && !before.is(".") && (file.is(`""`) || (file.kind == text && !isURLPath(file.value)))
+		passed := r.isPassed(i) && !before.is("let") && !before.is("mut") && !r.isMember(i) && (file.is(`""`) || strings.HasSuffix(file.value, ".rs"))
 		if passed || r.isModulePath(i) {
 			inclusion := Inclusion{Line: t.line}
 			if file.kind == text {
@@ -132,9 +131,13 @@ func (r *reader) at(i int) {
 	}
 }
 
-// isURLPath tells paths such as "/tasks/{id}" from those of files.
-func isURLPath(value string) bool {
-	return value == "" || (strings.HasPrefix(value, "/") && path.Ext(value) == "")
+// isMember reports whether tokens[i] follows a dot, but not a range.
+func (r *reader) isMember(i int) bool { return r.get(i-1).is(".") && !r.get(i-2).is(".") }
+
+// isSegment reports whether tokens[i] is a name in a path, rather than a keyword
+// or a lifetime before one.
+func (r *reader) isSegment(i int) bool {
+	return r.get(i).kind == word && !isKeyword(r.get(i).value) && !r.get(i-1).is("'")
 }
 
 // trustedMacros are the ones whose meaning include relies on.
@@ -157,8 +160,8 @@ func isKeyword(name string) bool { return slices.Contains(keywords, name) }
 // variables. Other macros can put a name anywhere, such as into a path.
 var plainMacros = strings.Fields(`
 	anyhow assert assert_eq assert_ne bail cfg dbg debug debug_assert
-	debug_assert_eq debug_assert_ne debug_span ensure eprint eprintln error
-	error_span event format format_args info info_span join json matches panic
+	debug_assert_eq debug_assert_ne debug_span ensure eprint eprintln error eyre
+	error_span event format format_args format_err info info_span join json log matches panic
 	print println select span todo trace trace_span try_join unimplemented
 	unreachable vec warn warn_span write writeln`)
 
@@ -263,11 +266,16 @@ func (r *reader) include(i int) {
 	switch {
 	case r.get(argument).kind == text:
 		inclusion.File = r.get(argument).value
-	case r.get(argument).is("concat") && r.get(argument+3).is("env") && r.get(argument+6).value == "OUT_DIR" &&
-		r.get(argument+8).is(",") && r.get(argument+9).kind == text && !strings.Contains(r.get(argument+9).value, "..") &&
-		(r.get(argument+10).is(")") || r.get(argument+11).is(")")):
-		// include!(concat!(env!("OUT_DIR"), "/file.rs"))
-		inclusion.Generated = true
+	case r.get(argument).is("concat") && r.get(argument+3).is("env") && r.get(argument+6).value == "OUT_DIR":
+		// include!(concat!(env!("OUT_DIR"), "/", "file.rs"))
+		name := ""
+		for argument += 8; r.get(argument).is(",") && r.get(argument+1).kind == text; argument += 2 {
+			name += r.get(argument + 1).value
+		}
+		if r.get(argument).is(",") {
+			argument++
+		}
+		inclusion.Generated = r.get(argument).is(")") && !strings.Contains(name, "..")
 	}
 	r.found.Inclusions = append(r.found.Inclusions, inclusion)
 }
@@ -458,7 +466,8 @@ func (l *lexer) word() {
 
 // inspect looks for a build script that moves the directory of generated code.
 func (l *lexer) inspect(value string) {
-	if strings.Contains(value, "OUT_DIR=") {
+	before, _, ok := strings.Cut(value, "OUT_DIR=")
+	if last, _ := utf8.DecodeLastRuneInString(before); ok && !isPart(last) {
 		l.problems = append(l.problems, Problem{
 			Text: "this sets OUT_DIR, which hides where included code comes from", Line: l.line,
 		})

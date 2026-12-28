@@ -28,8 +28,7 @@ adapter-http = { path = "crates/adapters/http" }
 
 axum = "0.8.9"
 http-body-util = "0.1.5"
-hyper = { version = "1.13.1", features = ["http1", "server"] }
-hyper-util = { version = "0.1.22", features = ["http1", "server-graceful", "service", "tokio"] }
+hyper-util = { version = "0.1.22", features = ["http1", "server-auto", "server-graceful", "service", "tokio"] }
 serde = { version = "1.0.230", features = ["derive"] }
 tokio = { version = "1.55.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tower = { version = "0.5.3", features = ["util"] }
@@ -109,7 +108,6 @@ workspace = true
 
 [dependencies]
 axum.workspace = true
-hyper.workspace = true
 hyper-util.workspace = true
 serde.workspace = true
 tokio.workspace = true
@@ -180,8 +178,8 @@ use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use hyper::server::conn::http1;
-use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto;
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use tokio::net::TcpListener;
@@ -190,6 +188,7 @@ use tower_http::catch_panic::CatchPanicLayer;
 
 use crate::error::ApiError;
 
+/// Also how long a connection may stay open between two requests.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
@@ -202,8 +201,9 @@ pub async fn serve(address: &str, stop: impl Future<Output = ()>) -> io::Result<
     tracing::info!(address = %listener.local_addr()?, "listening");
 
     let service = TowerToHyperService::new(router());
-    let mut http = http1::Builder::new();
-    http.timer(TokioTimer::new())
+    let mut http = auto::Builder::new(TokioExecutor::new()).http1_only();
+    http.http1()
+        .timer(TokioTimer::new())
         .header_read_timeout(HEADER_TIMEOUT);
     let connections = GracefulShutdown::new();
     let mut stop = pin!(stop);
@@ -220,7 +220,10 @@ pub async fn serve(address: &str, stop: impl Future<Output = ()>) -> io::Result<
             },
             () = &mut stop => break,
         };
-        let connection = http.serve_connection(TokioIo::new(stream), service.clone());
+        // Without support for upgrades, WebSockets would fail silently.
+        let connection = http
+            .serve_connection_with_upgrades(TokioIo::new(stream), service.clone())
+            .into_owned();
         let connection = connections.watch(connection);
         tokio::spawn(async move {
             if let Err(error) = connection.await {
