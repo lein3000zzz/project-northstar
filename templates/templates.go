@@ -5,5 +5,5 @@ import "embed"
 
 // FS is the embedded bundle.
 //
-//go:embed bundle.yaml all:go
+//go:embed bundle.yaml all:go all:typescript
 var FS embed.FS

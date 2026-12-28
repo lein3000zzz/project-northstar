@@ -1,0 +1,16 @@
+[[- if .Example -]]
+import type { Task } from "../domain/task.ts";
+
+/** What the application offers to the outside. */
+export interface TaskService {
+  create(title: string): Promise<Task>;
+  /** Rejects with TaskNotFoundError if there is no such task. */
+  get(id: string): Promise<Task>;
+}
+
+/** What the application needs from storage. */
+export interface TaskRepository {
+  save(task: Task): Promise<void>;
+  find(id: string): Promise<Task | undefined>;
+}
+[[- end ]]

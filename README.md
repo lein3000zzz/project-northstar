@@ -35,8 +35,17 @@ the ones built into the binary. Downloads are verified against a checksum, and
 templates can only produce files: they cannot run anything.
 
 - `--offline` uses the built-in templates and never touches the network.
-- `--template-version 0.1.0` uses exactly that version, or fails. A project's
+- `--template-version 0.2.0` uses exactly that version, or fails. A project's
   version is recorded in its `northstar.yaml`.
+
+### Languages
+
+| | Go | TypeScript |
+|---|---|---|
+| Runs on | Go 1.27 | Node.js 22.18, without a build step |
+| HTTP | fasthttp or net/http (`--http`) | Fastify |
+| Style | golangci-lint | Biome |
+| Imports in `make lint` | go-arch-lint, depguard | dependency-cruiser |
 
 ### Rules
 
@@ -60,6 +69,10 @@ layers:
     external: ["*"]
 ```
 
+In TypeScript projects, settings such as `vitest.config.ts` may stay in the root.
+Directories that tools look for there, such as `__mocks__` or `scripts`, need a
+layer like any other.
+
 `northstar.yaml` is the source of truth, so `check` cannot tell whether a change
 to it was intended. Review those changes like you would review code.
 
@@ -71,14 +84,14 @@ command exits with 130 when it is cancelled, and with 143 after SIGTERM.
 
 | | Go | TypeScript | Rust |
 |---|---|---|---|
-| Hexagonal | yes | next | next |
+| Hexagonal | yes | yes | next |
 | Vertical slice | planned | planned | planned |
 | Modular monolith | planned | planned | planned |
 | Event-driven | planned | planned | planned |
 
 ## Development
 
-You need Go 1.27 or newer and
+You need Go 1.27 or newer, Node.js for `make e2e`, and
 [golangci-lint](https://golangci-lint.run/docs/welcome/install/) v2.
 
 ```sh

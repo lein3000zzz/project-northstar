@@ -17,9 +17,9 @@ const zeros = "0000000000000000000000000000000000000000000000000000000000000000"
 func TestParseIndexRejects(t *testing.T) {
 	for name, data := range map[string]string{
 		"not JSON":     "<html>",
-		"other schema": `{"schema":2}`,
-		"path":         `{"schema":1,"bundles":[{"version":"../../x","sha256":"` + zeros + `"}]}`,
-		"bad checksum": `{"schema":1,"bundles":[{"version":"1.0.0","sha256":"abc"}]}`,
+		"other schema": `{"schema":1}`,
+		"path":         `{"schema":2,"bundles":[{"version":"../../x","sha256":"` + zeros + `"}]}`,
+		"bad checksum": `{"schema":2,"bundles":[{"version":"1.0.0","sha256":"abc"}]}`,
 	} {
 		if _, err := ParseIndex([]byte(data)); err == nil {
 			t.Errorf("%s was accepted", name)

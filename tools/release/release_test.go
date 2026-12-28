@@ -114,7 +114,7 @@ func TestPublishedTemplatesCanBeFetched(t *testing.T) {
 
 func flat(version, content string) fstest.MapFS {
 	return fstest.MapFS{
-		"bundle.yaml":    {Data: []byte("schema: 1\nversion: " + version + "\nlanguages: {go: {title: Go, architectures: {flat: x}}}\n")},
+		"bundle.yaml":    {Data: []byte("schema: 2\nversion: " + version + "\nlanguages: {go: {title: Go, architectures: {flat: x}}}\n")},
 		"go/flat/x.tmpl": {Data: []byte(content)},
 	}
 }

@@ -108,3 +108,15 @@ func TestGoFilesRejectPackagesThatCannotMatch(t *testing.T) {
 		}
 	}
 }
+
+func TestTypeScriptRejectsPackagesThatCannotMatch(t *testing.T) {
+	for _, pkg := range []string{"fs", "http/", "node:nope", "Fastify!", "../x", ""} {
+		m := goManifest()
+		m.Language = "typescript"
+		m.Layers["app"] = manifest.Layer{Path: "src/app"}
+		m.Confine = map[string][]string{pkg: {"cmd"}}
+		if _, err := guard.Files(m); err == nil {
+			t.Errorf("confine accepts %q", pkg)
+		}
+	}
+}

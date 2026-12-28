@@ -1,0 +1,60 @@
+# The architecture of this project and the rules it follows.
+[[- if ne .Guard "none" ]]
+# After changing a rule, run `northstar sync` to update .northstar/.
+[[- end ]]
+schema: 1
+language: typescript
+architecture: hexagonal
+guard: [[ .Guard ]]
+templates: [[ .Templates ]]
+
+# What each layer may import. Code outside these directories is rejected, except
+# for tool settings such as vitest.config.ts in the project root.
+# external lists npm packages; "*" allows any. isolate keeps a layer's direct
+# subdirectories from importing each other.
+layers:
+  domain:
+    path: src/domain
+    may_import: []
+  ports:
+    path: src/ports
+    may_import: [domain]
+  app:
+    path: src/app
+    may_import: [domain, ports]
+  adapters:
+    path: src/adapters
+    may_import: [domain, ports, app]
+    external: ["*"]
+    isolate: true
+  main:
+    path: src/main
+    may_import: ["*"]
+    external: ["*"]
+  tests:
+    path: tests
+    may_import: ["*"]
+    external: ["*"]
+
+# Packages that may only be imported below the listed directories. An entry
+# covers the paths below it too, unless it ends in "$".
+confine:
+  fastify: [src/adapters/http]
+  node:child_process: [src/adapters, src/main, tests]
+  node:cluster: [src/adapters, src/main, tests]
+  node:dgram: [src/adapters, src/main, tests]
+  node:dns: [src/adapters, src/main, tests]
+  node:fs: [src/adapters, src/main, tests]
+  node:http: [src/adapters, src/main, tests]
+  node:http2: [src/adapters, src/main, tests]
+  node:https: [src/adapters, src/main, tests]
+  node:inspector: [src/adapters, src/main, tests]
+  node:module: [src/main, tests]
+  node:net: [src/adapters, src/main, tests]
+  node:process: [src/adapters, src/main, tests]
+  node:repl: [src/adapters, src/main, tests]
+  node:sqlite: [src/adapters, src/main, tests]
+  node:tls: [src/adapters, src/main, tests]
+  node:vm: [src/adapters, src/main, tests]
+  node:wasi: [src/adapters, src/main, tests]
+  node:worker_threads: [src/adapters, src/main, tests]

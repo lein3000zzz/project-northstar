@@ -18,7 +18,7 @@ import (
 const Dir = ".northstar"
 
 // generated lists every file Files can return, for any language.
-var generated = []string{GoArchLintFile, GoDepguardFile}
+var generated = []string{GoArchLintFile, GoDepguardFile, DependencyCruiserFile}
 
 const header = "# Generated from " + manifest.FileName + ". Do not edit.\n" +
 	"# Change the rules there, then run `northstar sync`.\n"
@@ -32,6 +32,8 @@ func Files(m *manifest.Manifest) (map[string][]byte, error) {
 	switch m.Language {
 	case "go":
 		return goFiles(m)
+	case "typescript":
+		return typeScriptFiles(m)
 	default:
 		return nil, fmt.Errorf("no guard is available for language %q", m.Language)
 	}

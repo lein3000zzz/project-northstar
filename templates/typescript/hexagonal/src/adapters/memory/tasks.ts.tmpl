@@ -1,0 +1,20 @@
+[[- if .Example -]]
+import type { Task } from "../../domain/task.ts";
+import type { TaskRepository } from "../../ports/tasks.ts";
+
+/**
+ * Stores tasks in memory. Replace it with a database adapter that implements
+ * the same port.
+ */
+export class MemoryTasks implements TaskRepository {
+  readonly #byId = new Map<string, Task>();
+
+  async save(task: Task): Promise<void> {
+    this.#byId.set(task.id, task);
+  }
+
+  async find(id: string): Promise<Task | undefined> {
+    return this.#byId.get(id);
+  }
+}
+[[- end ]]

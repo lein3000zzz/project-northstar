@@ -63,7 +63,7 @@ func goStandardLibrary(ctx context.Context, mod *modfile.File) (std map[string]b
 // read directly: linters skip files with build tags, can be silenced with a
 // comment, and do not look behind symlinks.
 type goProject struct {
-	manifest *manifest.Manifest
+	rules
 	module   string
 	std      map[string]bool
 	files    []goFile
@@ -102,7 +102,7 @@ func checkGo(ctx context.Context, root string, m *manifest.Manifest) ([]Violatio
 		return nil, err
 	}
 	p := goProject{
-		manifest: m, module: mod.Module.Mod.Path, std: std,
+		rules: rules{m}, module: mod.Module.Mod.Path, std: std,
 		packages: map[string]bool{}, entered: map[string]bool{}, modules: map[string]bool{},
 	}
 	for _, ignore := range mod.Ignore {
@@ -248,7 +248,7 @@ func (p *goProject) read(root string) ([]Violation, error) {
 			}
 			return nil
 		case !entry.Type().IsRegular():
-			if strings.HasSuffix(file, ".go") || (layer != "" && leadsToGo(name)) {
+			if strings.HasSuffix(file, ".go") || (layer != "" && leadsToCode(name, isGo)) {
 				hidden("a link hides the code behind it from this check")
 			}
 			return nil
@@ -294,28 +294,7 @@ func (p *goProject) ignores(dir string) bool {
 	})
 }
 
-// leadsToGo reports whether a link points to a directory that contains Go
-// files, or may lead to some through another link.
-func leadsToGo(name string) bool {
-	target, err := filepath.EvalSymlinks(name)
-	if err != nil {
-		return false // Go cannot follow it either.
-	}
-	info, err := os.Stat(target)
-	if err != nil || !info.IsDir() {
-		return false
-	}
-	err = filepath.WalkDir(target, func(name string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if strings.HasSuffix(name, ".go") || (!entry.IsDir() && !entry.Type().IsRegular()) {
-			return fs.ErrExist
-		}
-		return nil
-	})
-	return err != nil
-}
+func isGo(file string) bool { return strings.HasSuffix(file, ".go") }
 
 // goIgnores reports whether "./..." leaves out a file or directory by name.
 func goIgnores(name string) bool {
@@ -352,37 +331,28 @@ func (p *goProject) checkFile(file goFile) []Violation {
 	var violations []Violation
 	from := p.layerOf(file.path)
 	if from == "" {
-		violations = append(violations, Violation{
-			Rule: RuleLayout, File: file.path, Message: "this file is outside every layer in " + manifest.FileName,
-		})
+		violations = append(violations, outside(file.path))
 	}
 	for _, imp := range file.imports {
-		report := func(rule, format string, args ...any) {
-			violations = append(violations, Violation{
-				Rule: rule, File: file.path, Line: imp.line, Message: fmt.Sprintf(format, args...),
-			})
-		}
-		for _, entry := range slices.Sorted(maps.Keys(p.manifest.Confine)) {
-			dirs := p.manifest.Confine[entry]
-			if covers(entry, imp.path) && !slices.ContainsFunc(dirs, func(dir string) bool { return within(dir, file.path) }) {
-				report(RuleConfine, "%s may only be imported in %s", imp.path, strings.Join(dirs, ", "))
-			}
-		}
+		report := at(file.path, imp.line, &violations)
+		p.confined(file.path, imp.path, report)
 		if from == "" {
 			continue // Reported above; there is no layer whose rules apply.
 		}
-		layer := p.manifest.Layers[from]
 		target, inProject := strings.CutPrefix(imp.path, p.module+"/")
 		switch {
 		case imp.path == p.module:
 			report(RuleImport, "layer %s may not import the project root, which is outside every layer", from)
+		case inProject && slices.ContainsFunc(strings.Split(target, "/"), goIgnores):
+			report(RuleLayout, "%s is in a directory that Go tools ignore, which hides it from this check", target)
+		case inProject && p.layerOf(target) != "" && !p.packages[target]:
+			// Another module can claim this path and supply the code.
+			report(RuleLayout, "%s has no Go files in this project", target)
 		case inProject:
-			p.checkProjectImport(from, file.path, target, report)
+			p.between(path.Dir(file.path), target, target, report)
 		case p.isLocalModule(imp.path):
 			report(RuleImport, "layer %s may not import %s, a module in this project that is outside every layer", from, imp.path)
-		case p.std[imp.path], slices.Contains(layer.External, manifest.Any),
-			slices.ContainsFunc(layer.External, func(entry string) bool { return covers(entry, imp.path) }):
-		default:
+		case !p.std[imp.path] && !p.allowsExternal(from, imp.path):
 			report(RuleImport, "layer %s may not import %s", from, imp.path)
 		}
 	}
@@ -399,70 +369,4 @@ func (p *goProject) isLocalModule(pkg string) bool {
 		}
 	}
 	return local
-}
-
-func (p *goProject) checkProjectImport(from, file, target string, report func(rule, format string, args ...any)) {
-	layer := p.manifest.Layers[from]
-	to := p.layerOf(target)
-	switch {
-	case slices.ContainsFunc(strings.Split(target, "/"), goIgnores):
-		report(RuleLayout, "%s is in a directory that Go tools ignore, which hides it from this check", target)
-		return
-	case to == "":
-		report(RuleImport, "layer %s may not import %s, which is outside every layer", from, target)
-		return
-	case !p.packages[target]:
-		// Another module can claim this path and supply the code.
-		report(RuleLayout, "%s has no Go files in this project", target)
-		return
-	case to != from && !slices.Contains(layer.MayImport, to) && !slices.Contains(layer.MayImport, manifest.Any):
-		report(RuleImport, "layer %s may not import %s (layer %s)", from, target, to)
-		return
-	}
-	if to != from || !layer.Isolate {
-		return
-	}
-	fromPart, toPart := part(layer.Path, path.Dir(file)), part(layer.Path, target)
-	switch {
-	case toPart == "" || fromPart == toPart:
-	case fromPart == "":
-		// Otherwise the parts could reach each other through the shared root.
-		report(RuleIsolate, "the root of layer %s may not import its part %s", from, toPart)
-	default:
-		report(RuleIsolate, "%s and %s are separate parts of layer %s and may not import each other", fromPart, toPart, from)
-	}
-}
-
-// layerOf returns the layer that a file or directory belongs to, or "".
-func (p *goProject) layerOf(name string) string {
-	for layer, spec := range p.manifest.Layers {
-		if name == spec.Path || within(spec.Path, name) {
-			return layer
-		}
-	}
-	return ""
-}
-
-// covers reports whether entry names pkg or a package above it. An entry that
-// ends in "$" names only itself.
-func covers(entry, pkg string) bool {
-	if exact, ok := strings.CutSuffix(entry, manifest.Exact); ok {
-		return pkg == exact
-	}
-	return pkg == entry || within(entry, pkg)
-}
-
-// within reports whether the slash-separated path is below dir.
-func within(dir, path string) bool {
-	return strings.HasPrefix(path, dir+"/")
-}
-
-// part returns the direct subdirectory of layer that dir belongs to, or "".
-func part(layer, dir string) string {
-	rest, ok := strings.CutPrefix(dir, layer+"/")
-	if !ok {
-		return ""
-	}
-	first, _, _ := strings.Cut(rest, "/")
-	return first
 }

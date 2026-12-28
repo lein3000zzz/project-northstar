@@ -422,7 +422,7 @@ import (
 const (
 	requestTimeout  = 10 * time.Second
 	idleTimeout     = time.Minute
-	shutdownTimeout = 10 * time.Second
+	shutdownTimeout = 8 * time.Second
 	maxBodyBytes    = 1 << 20
 )
 
@@ -896,7 +896,7 @@ schema: 1
 language: go
 architecture: hexagonal
 guard: lint
-templates: 0.1.0
+templates: 0.2.0
 options:
   http: nethttp
 

@@ -1,0 +1,31 @@
+{
+  "name": "[[ .Name ]]",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.18 || ^24 || >=26"
+  },
+  "scripts": {
+    "start": "node src/main/index.ts",
+    "dev": "node --watch src/main/index.ts",
+    "typecheck": "tsc",
+    "test": "vitest run"[[ if ne .Guard "none" ]],
+    "lint": "biome check && depcruise --config .northstar/dependency-cruiser.cjs src tests",
+    "format": "biome check --write"[[ end ]]
+  },
+  "dependencies": {
+    "fastify": "5.12.10"
+  },
+  "devDependencies": {
+[[- if ne .Guard "none" ]]
+    "@biomejs/biome": "2.6.12",
+[[- end ]]
+    "@types/node": "22.20.8",
+[[- if ne .Guard "none" ]]
+    "dependency-cruiser": "18.9.1",
+[[- end ]]
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  }
+}

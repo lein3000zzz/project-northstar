@@ -1,0 +1,34 @@
+[[- if .Example -]]
+/** A task was given no title. */
+export class TaskTitleEmptyError extends Error {
+  override name = "TaskTitleEmptyError";
+
+  constructor() {
+    super("task title is empty");
+  }
+}
+
+/** No task has the requested ID. */
+export class TaskNotFoundError extends Error {
+  override name = "TaskNotFoundError";
+
+  constructor() {
+    super("task not found");
+  }
+}
+
+/** Something to be done. */
+export interface Task {
+  readonly id: string;
+  readonly title: string;
+}
+
+/** Returns a task with its title trimmed. */
+export function newTask(id: string, title: string): Task {
+  const trimmed = title.trim();
+  if (trimmed === "") {
+    throw new TaskTitleEmptyError();
+  }
+  return { id, title: trimmed };
+}
+[[- end ]]
