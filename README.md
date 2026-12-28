@@ -96,8 +96,9 @@ template, raise the version in `templates/bundle.yaml` unless that version is
 still unpublished.
 
 Merging `dev` into `main` publishes a release. The version follows from the
-commits: `feat` raises the minor version, `fix`, `perf`, and `revert` the patch
-version, and anything else alone releases nothing.
+commits: `feat` raises the minor version and `fix`, `perf`, and `revert` the
+patch version. A breaking change (`!`) raises the major version, or the minor one
+before 1.0. Anything else alone releases nothing.
 
 ## License
 

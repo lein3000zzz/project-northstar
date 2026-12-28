@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/lein3000zzz/project-northstar/internal/fetch"
 	"github.com/lein3000zzz/project-northstar/templates"
 )
 
@@ -21,7 +22,7 @@ func main() {
 }
 
 const usage = "usage: release next-version [-last v1.2.3] < commits\n" +
-	"       release templates -index old.json [-out directory]"
+	"       release templates -published directory [-out directory]"
 
 func run(args []string, stdin io.Reader, stdout io.Writer) error {
 	if len(args) == 0 {
@@ -45,43 +46,41 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		_, err = fmt.Fprintln(stdout, next)
 		return err
 	case "templates":
-		index := flags.String("index", "", "the published index; it may not exist yet")
+		published := flags.String("published", "", "directory with the published files, if any")
 		out := flags.String("out", "", "where to write the new files, empty to only check")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
 		}
-		return publishTemplates(templates.FS, *index, *out, stdout)
+		return publishTemplates(templates.FS, os.DirFS(*published), *out, stdout)
 	default:
 		return fmt.Errorf("%s", usage)
 	}
 }
 
-// publishTemplates writes the archive and the updated index to out, unless the
-// current version is already published. It fails if that version was published
-// with other content.
-func publishTemplates(files fs.FS, indexPath, out string, stdout io.Writer) error {
-	published, err := os.ReadFile(indexPath)
-	if err != nil && !os.IsNotExist(err) {
-		return err
-	}
+// publishTemplates writes the files that need uploading to out. It fails if the
+// current version was published with other content.
+func publishTemplates(files, published fs.FS, out string, stdout io.Writer) error {
 	p, err := pack(files, published)
 	if err != nil {
-		return err
-	}
-	if p.archive == nil {
-		_, err := fmt.Fprintf(stdout, "templates %s are already published\n", p.entry.Version)
 		return err
 	}
 	if out != "" {
 		if err := os.MkdirAll(out, 0o750); err != nil {
 			return err
 		}
-		for name, data := range map[string][]byte{p.entry.File(): p.archive, "index.json": p.index} {
+		for name, data := range map[string][]byte{p.entry.File(): p.archive, fetch.IndexFile: p.index} {
+			if data == nil {
+				continue
+			}
 			if err := os.WriteFile(filepath.Join(out, name), data, 0o600); err != nil {
 				return err
 			}
 		}
 	}
-	_, err = fmt.Fprintf(stdout, "templates %s are new\n", p.entry.Version)
+	state := "are already published"
+	if p.archive != nil {
+		state = "are new"
+	}
+	_, err = fmt.Fprintf(stdout, "templates %s %s\n", p.entry.Version, state)
 	return err
 }

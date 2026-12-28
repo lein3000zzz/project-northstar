@@ -49,9 +49,8 @@ func TestNextVersion(t *testing.T) {
 // Publishes the real templates and downloads them the way init does.
 func TestPublishedTemplatesCanBeFetched(t *testing.T) {
 	out := t.TempDir()
-	index := filepath.Join(out, "index.json")
 	var stdout bytes.Buffer
-	if err := run([]string{"templates", "-index", index, "-out", out}, nil, &stdout); err != nil {
+	if err := run([]string{"templates", "-published", out, "-out", out}, nil, &stdout); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.HasSuffix(stdout.String(), "are new\n") {
@@ -104,40 +103,86 @@ func TestPublishedTemplatesCanBeFetched(t *testing.T) {
 
 	stdout.Reset()
 	again := filepath.Join(t.TempDir(), "again")
-	if err := run([]string{"templates", "-index", index, "-out", again}, nil, &stdout); err != nil {
+	if err := run([]string{"templates", "-published", out, "-out", again}, nil, &stdout); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(again); err == nil || !strings.HasSuffix(stdout.String(), "already published\n") {
-		t.Errorf("publishing twice: stdout %q, output directory exists: %v", stdout.String(), err == nil)
+	entries, err := os.ReadDir(again)
+	if err != nil || len(entries) != 0 || !strings.HasSuffix(stdout.String(), "already published\n") {
+		t.Errorf("publishing twice: stdout %q, files %v, err %v", stdout.String(), entries, err)
+	}
+}
+
+func flat(version, content string) fstest.MapFS {
+	return fstest.MapFS{
+		"bundle.yaml":    {Data: []byte("schema: 1\nversion: " + version + "\nlanguages: {go: {title: Go, architectures: {flat: x}}}\n")},
+		"go/flat/x.tmpl": {Data: []byte(content)},
+	}
+}
+
+// upload packs the templates and adds the result to the published files.
+func upload(t *testing.T, published fstest.MapFS, version, content string) {
+	t.Helper()
+	p, err := pack(flat(version, content), published)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.archive != nil {
+		published[p.entry.File()] = &fstest.MapFile{Data: p.archive}
+	}
+	if p.index != nil {
+		published[fetch.IndexFile] = &fstest.MapFile{Data: p.index}
 	}
 }
 
 func TestPackProtectsPublishedVersions(t *testing.T) {
-	files := func(version, content string) fstest.MapFS {
-		return fstest.MapFS{
-			"bundle.yaml":    {Data: []byte("schema: 1\nversion: " + version + "\nlanguages: {go: {title: Go, architectures: {flat: x}}}\n")},
-			"go/flat/x.tmpl": {Data: []byte(content)},
+	published := fstest.MapFS{}
+	upload(t, published, "1.1.0", "a")
+	onlyIndex := fstest.MapFS{fetch.IndexFile: published[fetch.IndexFile]} // what CI looks at
+	for name, files := range map[string]fstest.MapFS{"all files": published, "only the index": onlyIndex} {
+		if _, err := pack(flat("1.1.0", "b"), files); err == nil || !strings.Contains(err.Error(), "raise the version") {
+			t.Errorf("%s, changed content: err = %v", name, err)
+		}
+		if _, err := pack(flat("1.0.0", "a"), files); err == nil || !strings.Contains(err.Error(), "older than") {
+			t.Errorf("%s, older version: err = %v", name, err)
 		}
 	}
-	first, err := pack(files("1.1.0", "a"), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := pack(files("1.1.0", "b"), first.index); err == nil || !strings.Contains(err.Error(), "raise the version") {
-		t.Errorf("changed content: err = %v", err)
-	}
-	if _, err := pack(files("1.0.0", "a"), first.index); err == nil || !strings.Contains(err.Error(), "older than") {
-		t.Errorf("older version: err = %v", err)
-	}
-	second, err := pack(files("1.2.0", "b"), first.index)
-	if err != nil {
-		t.Fatal(err)
-	}
-	index, err := fetch.ParseIndex(second.index)
+	upload(t, published, "1.2.0", "b")
+	index, err := fetch.ParseIndex(published[fetch.IndexFile].Data)
 	if err != nil || len(index.Bundles) != 2 {
 		t.Errorf("index = %+v, %v, want both versions", index, err)
 	}
-	if _, err := pack(files("1.3.0", "c"), []byte("<html>")); err == nil {
+
+	published[fetch.IndexFile] = &fstest.MapFile{Data: []byte("<html>")}
+	if _, err := pack(flat("1.3.0", "c"), published); err == nil {
 		t.Error("a broken index was replaced")
+	}
+}
+
+func TestPackRepairsInterruptedUploads(t *testing.T) {
+	published := fstest.MapFS{}
+	upload(t, published, "1.1.0", "a")
+	before := published[fetch.IndexFile]
+	upload(t, published, "1.2.0", "b")
+	want := published[fetch.IndexFile].Data
+
+	for name, index := range map[string]*fstest.MapFile{"lost index": nil, "old index": before} {
+		delete(published, fetch.IndexFile)
+		if index != nil {
+			published[fetch.IndexFile] = index
+		}
+		p, err := pack(flat("1.2.0", "b"), published)
+		if err != nil || p.archive != nil || !bytes.Equal(p.index, want) {
+			t.Errorf("%s: archive again: %v, index %s, err %v", name, p.archive != nil, p.index, err)
+		}
+	}
+}
+
+func TestPackRejectsDamagedArchives(t *testing.T) {
+	published := fstest.MapFS{}
+	upload(t, published, "1.1.0", "a")
+	delete(published, fetch.IndexFile)
+	published["templates-1.1.0.zip"].Data = published["templates-1.1.0.zip"].Data[:50]
+	if _, err := pack(flat("1.2.0", "b"), published); err == nil || !strings.Contains(err.Error(), "is damaged") {
+		t.Errorf("err = %v", err)
 	}
 }

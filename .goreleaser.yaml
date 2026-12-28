@@ -43,6 +43,7 @@ changelog:
       order: 2
 
 release:
+  replace_existing_draft: true # left by a run that failed while uploading
   # The tag does not exist yet; publishing the release creates it. A failed run
   # therefore leaves no tag behind and can be repeated.
   target_commitish: "{{ .FullCommit }}"

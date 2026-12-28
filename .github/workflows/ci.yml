@@ -47,14 +47,21 @@ jobs:
         run: go mod tidy -diff
       - name: Changed templates have a new version
         run: |
-          url=https://github.com/lein3000zzz/project-northstar/releases/download/templates-schema-1/index.json
-          status=$(curl --silent --show-error --location --retry 3 --output index.json --write-out '%{http_code}' "$url")
-          case $status in
-            200) ;;
-            404) rm -f index.json ;; # nothing is published yet
-            *) echo "::error::Reading the published templates failed with status $status."; exit 1 ;;
-          esac
-          go run ./tools/release templates -index index.json
+          releases=https://github.com/lein3000zzz/project-northstar/releases
+          get() { curl --silent --show-error --location --retry 3 --output "$2" --write-out '%{http_code}' "$1"; }
+          mkdir published
+          status=$(get "$releases/download/templates-schema-1/index.json" published/index.json)
+          if [ "$status" = 404 ]; then
+            rm -f published/index.json
+            # Fine before the first release, but not if only the index is gone.
+            status=$(get "$releases/tag/templates-schema-1" /dev/null)
+            if [ "$status" = 404 ]; then status=200; else status="404 for the index only"; fi
+          fi
+          if [ "$status" != 200 ]; then
+            echo "::error::Reading the published templates failed: $status."
+            exit 1
+          fi
+          go run ./tools/release templates -published published
 
   e2e:
     name: Generated projects

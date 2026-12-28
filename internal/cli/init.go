@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -17,6 +16,7 @@ import (
 	"github.com/lein3000zzz/project-northstar/internal/bundle"
 	"github.com/lein3000zzz/project-northstar/internal/manifest"
 	"github.com/lein3000zzz/project-northstar/internal/scaffold"
+	"github.com/lein3000zzz/project-northstar/templates"
 )
 
 const allAgents = "all"
@@ -129,7 +129,12 @@ func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags
 	}
 	if ask {
 		if err := a.checkCatalog(b.Catalog); err != nil {
-			return err
+			builtIn := fallback(b, pinned)
+			if builtIn == nil || a.checkCatalog(builtIn.Catalog) != nil {
+				return err
+			}
+			noteFallback(env.stderr, b, builtIn, err)
+			b = builtIn
 		}
 		if err := a.complete(cmd.Context(), env.asker, b.Catalog, set); err != nil {
 			return err
@@ -153,19 +158,17 @@ func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags
 		Northstar:    pinnedVersion(buildVersion()),
 	}
 	project, err := scaffold.Generate(b, request)
-	if err != nil && pinned == "" && !flags.offline {
-		// If the built-in templates can do it, the newer ones are at fault, and
-		// that must not stop anyone.
-		if builtIn, _, loadErr := loadTemplates(cmd.Context(), env.source, "", true); loadErr == nil && builtIn.Catalog.Version != b.Catalog.Version {
-			if fallback, fallbackErr := scaffold.Generate(builtIn, request); fallbackErr == nil {
-				_, _ = fmt.Fprintln(env.stderr, "note:", printable(fmt.Sprintf(
-					"templates %s do not work here, using the built-in %s: %v", b.Catalog.Version, builtIn.Catalog.Version, err)))
-				project, err = fallback, nil
-			}
-		}
-	}
 	if err != nil {
-		return err
+		builtIn := fallback(b, pinned)
+		if builtIn == nil {
+			return err
+		}
+		other, fallbackErr := scaffold.Generate(builtIn, request)
+		if fallbackErr != nil {
+			return err // so the request is at fault, not the templates
+		}
+		noteFallback(env.stderr, b, builtIn, err)
+		project = other
 	}
 	if cmd.Context().Err() != nil {
 		return errCancelled
@@ -290,6 +293,33 @@ func target(dir, name string) (abs, projectName string, err error) {
 	return abs, name, scaffold.CheckTarget(abs)
 }
 
+// fallback returns the built-in templates if they may replace b, which newer
+// templates that turn out not to work must not prevent. Otherwise it returns nil.
+func fallback(b *bundle.Bundle, pinned string) *bundle.Bundle {
+	if pinned != "" {
+		return nil
+	}
+	builtIn, err := bundle.Open(templates.FS)
+	if err != nil || builtIn.Catalog.Version == b.Catalog.Version {
+		return nil
+	}
+	return builtIn
+}
+
+func noteFallback(w io.Writer, b, builtIn *bundle.Bundle, reason error) {
+	_, _ = fmt.Fprintln(w, "note:", printable(fmt.Sprintf(
+		"templates %s do not work here, using the built-in %s: %v", b.Catalog.Version, builtIn.Catalog.Version, reason)))
+}
+
+var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./~:\\-]+$`)
+
+func shellQuote(s string) string {
+	if shellSafe.MatchString(s) {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func report(w io.Writer, result initResult, asJSON bool, dir string) error {
 	if asJSON {
 		return writeJSON(w, result)
@@ -304,10 +334,7 @@ func report(w io.Writer, result initResult, asJSON bool, dir string) error {
 		fmt.Fprintf(&out, "Created %s (%s, %s) in %s\n\nNext:\n",
 			result.Name, result.Language, result.Architecture, result.Directory)
 		if dir != "." {
-			if strings.ContainsAny(dir, " \t'\"$&;()") {
-				dir = strconv.Quote(dir)
-			}
-			fmt.Fprintf(&out, "  cd %s\n", dir)
+			fmt.Fprintf(&out, "  cd %s\n", shellQuote(dir))
 		}
 		out.WriteString("  make test\n  make run\n")
 	}
