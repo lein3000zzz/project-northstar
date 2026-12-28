@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lein3000zzz/lein3000-ui-cli-go/lein"
+
 	"github.com/lein3000zzz/project-northstar/internal/manifest"
 )
 
@@ -61,7 +63,7 @@ func TestPrompts(t *testing.T) {
 func TestPromptDefaults(t *testing.T) {
 	t.Chdir(t.TempDir())
 	code, _, stderr := answer(t, []string{"", "", ""}, "orders", "--lang=go", "--arch=hexagonal", "--module=")
-	if code != exitError { // the module has no default
+	if code != 130 { // the module has no default, and then the input ends
 		t.Fatalf("exit code %d, stderr %q", code, stderr)
 	}
 	expectNothingCreated(t)
@@ -86,10 +88,10 @@ func TestPromptsSkipWhatFlagsAnswer(t *testing.T) {
 	t.Chdir(t.TempDir())
 	code, stdout, stderr := answer(t, []string{"example.com/orders"},
 		"orders", "--lang=go", "--arch=hexagonal", "--http=nethttp", "--guard=none", "--agents=gemini")
-	if code != exitOK || strings.Count(stderr, "Go module path") != 1 {
+	if code != exitOK || strings.Count(stderr, "Which Go module path") != 1 {
 		t.Fatalf("exit code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
-	for _, title := range []string{"Directory", "Language", "Architecture", "HTTP library", "strictly", "coding agents"} {
+	for _, title := range []string{"directory?", "language?", "architecture?", "HTTP library", "strictly", "coding agents"} {
 		if strings.Contains(stderr, title) {
 			t.Errorf("asked about %q although a flag answers it", title)
 		}
@@ -137,7 +139,7 @@ func TestEndOfInputCancels(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
-			if code, _, stderr := answer(t, lines); code != exitError || !strings.HasSuffix(stderr, "error: cancelled, nothing was created\n") {
+			if code, _, stderr := answer(t, lines); code != 130 || !strings.HasSuffix(stderr, "\ncancelled, nothing was created\n") {
 				t.Errorf("exit code %d, stderr %q", code, stderr)
 			}
 			expectNothingCreated(t)
@@ -153,8 +155,8 @@ func TestSignalCancelsQuestion(t *testing.T) {
 	var value string
 	err := plainAsker{in: bufio.NewReader(silent), out: io.Discard}.
 		ask(ctx, []question{{title: "Name", value: &value, validate: func(string) error { return nil }}})
-	if !errors.Is(err, errCancelled) {
-		t.Errorf("err = %v, want %v", err, errCancelled)
+	if !errors.Is(err, lein.ErrCancelled) {
+		t.Errorf("err = %v, want %v", err, lein.ErrCancelled)
 	}
 }
 
@@ -202,13 +204,13 @@ func TestFallbackWhileAsking(t *testing.T) {
 	env.source.Client.Transport = source
 	env.asker = plainAsker{in: bufio.NewReader(strings.NewReader("example.com/orders\n\n\n")), out: &stderr}
 	code := env.run([]string{"init", "orders", "--no-git", "--lang=go", "--arch=hexagonal", "--http=nethttp"})
-	if code != exitOK || !strings.Contains(stderr.String(), "do not work here, using the built-in") {
+	if code != exitOK || !strings.Contains(stderr.String(), "do not work here") {
 		t.Errorf("exit code %d, stderr %q", code, stderr.String())
 	}
 }
 
 func TestShellQuote(t *testing.T) {
-	for in, want := range map[string]string{"a/b-c": "a/b-c", "my dir": "'my dir'", "a$HOME": "'a$HOME'", "it's": `'it'\''s'`} {
+	for in, want := range map[string]string{"a/b-c": "a/b-c", "my dir": "'my dir'", "a$HOME": "'a$HOME'", "it's": `'it'\''s'`, "a\tb's": `$'a\tb\'s'`} {
 		if got := shellQuote(in); got != want {
 			t.Errorf("shellQuote(%q) = %s, want %s", in, got, want)
 		}

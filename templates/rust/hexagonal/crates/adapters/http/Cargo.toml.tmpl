@@ -1,0 +1,28 @@
+[package]
+name = "adapter-http"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+axum.workspace = true
+hyper-util.workspace = true
+[[- if .Example ]]
+domain.workspace = true
+ports.workspace = true
+[[- end ]]
+serde.workspace = true
+[[- if .Example ]]
+serde_json.workspace = true
+[[- end ]]
+tokio.workspace = true
+tower-http.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+http-body-util.workspace = true
+tower.workspace = true

@@ -1,0 +1,251 @@
+use std::any::Any;
+use std::io;
+use std::pin::pin;
+use std::time::Duration;
+
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::StatusCode;
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto;
+use hyper_util::server::graceful::GracefulShutdown;
+use hyper_util::service::TowerToHyperService;
+[[- if .Example ]]
+use ports::TaskService;
+[[- end ]]
+use tokio::net::TcpListener;
+use tokio::time;
+use tower_http::catch_panic::CatchPanicLayer;
+
+use crate::error::ApiError;
+[[- if .Example ]]
+use crate::tasks;
+[[- end ]]
+
+/// Also how long a connection may stay open between two requests.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
+const MAX_BODY_BYTES: usize = 1 << 20;
+
+/// Serves on `address` until `stop` completes, then lets open requests finish,
+/// for a while.
+[[- if .Example ]]
+pub async fn serve<S: TaskService>(
+    address: &str,
+    tasks: S,
+    stop: impl Future<Output = ()>,
+) -> io::Result<()> {
+[[- else ]]
+pub async fn serve(address: &str, stop: impl Future<Output = ()>) -> io::Result<()> {
+[[- end ]]
+    let listener = TcpListener::bind(address).await?;
+    tracing::info!(address = %listener.local_addr()?, "listening");
+
+    let service = TowerToHyperService::new(router([[ if .Example ]]tasks[[ end ]]));
+    let mut http = auto::Builder::new(TokioExecutor::new()).http1_only();
+    http.http1()
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIMEOUT);
+    let connections = GracefulShutdown::new();
+    let mut stop = pin!(stop);
+    loop {
+        let stream = tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    // Such as too many open files, which can pass.
+                    tracing::warn!(%error, "accept failed");
+                    time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            () = &mut stop => break,
+        };
+        // Without support for upgrades, WebSockets would fail silently.
+        let connection = http
+            .serve_connection_with_upgrades(TokioIo::new(stream), service.clone())
+            .into_owned();
+        let connection = connections.watch(connection);
+        tokio::spawn(async move {
+            if let Err(error) = connection.await {
+                tracing::debug!(%error, "connection failed");
+            }
+        });
+    }
+    drop(listener);
+    if time::timeout(SHUTDOWN_TIMEOUT, connections.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("some requests did not finish in time");
+    }
+    Ok(())
+}
+
+fn router[[ if .Example ]]<S: TaskService>(tasks: S)[[ else ]]()[[ end ]] -> Router {
+    Router::new()
+        .route("/healthz", get(async || StatusCode::NO_CONTENT))
+[[- if .Example ]]
+        .merge(tasks::routes(tasks))
+[[- end ]]
+        .fallback(async || ApiError::new(StatusCode::NOT_FOUND, "not found"))
+        .method_not_allowed_fallback(async || {
+            ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "method not allowed")
+        })
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(CatchPanicLayer::custom(handle_panic))
+        .layer(middleware::from_fn(limit_time))
+}
+
+async fn limit_time(request: Request, next: Next) -> Response {
+    match time::timeout(REQUEST_TIMEOUT, next.run(request)).await {
+        Ok(response) => response,
+        Err(_) => ApiError::new(StatusCode::REQUEST_TIMEOUT, "request timed out").into_response(),
+    }
+}
+
+fn handle_panic(_cause: Box<dyn Any + Send>) -> Response {
+    tracing::error!("request panicked");
+    ApiError::internal().into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::Request;
+[[- if .Example ]]
+    use domain::Task;
+[[- end ]]
+    use http_body_util::BodyExt;
+[[- if .Example ]]
+    use ports::{StorageError, TaskError};
+    use serde_json::{Value, json};
+[[- end ]]
+    use tower::ServiceExt;
+
+    use super::*;
+[[- if .Example ]]
+
+    struct FakeTasks;
+
+    impl TaskService for FakeTasks {
+        async fn create(&self, title: &str) -> Result<Task, TaskError> {
+            match title {
+                "break" => Err(StorageError::new("secret detail").into()),
+                "panic" => panic!("secret detail"),
+                _ => Ok(Task::new("1", title)?),
+            }
+        }
+
+        async fn get(&self, id: &str) -> Result<Task, TaskError> {
+            match id {
+                "1" | "a b" => Ok(Task::new(id, "Write docs")?),
+                _ => Err(TaskError::NotFound),
+            }
+        }
+    }
+[[- end ]]
+
+    async fn send(method: &str, path: &str, body: &str) -> (u16, String) {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_owned()))
+            .unwrap();
+        let response = router([[ if .Example ]]FakeTasks[[ end ]]).oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, String::from_utf8(body.to_vec()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn reports_its_health() {
+        assert_eq!(send("GET", "/healthz", "").await, (204, String::new()));
+    }
+
+    #[tokio::test]
+    async fn answers_unknown_requests_with_an_error() {
+        let not_found = r#"{"error":"not found"}"#.to_owned();
+        assert_eq!(send("GET", "/nope", "").await, (404, not_found));
+        let not_allowed = r#"{"error":"method not allowed"}"#.to_owned();
+        assert_eq!(send("POST", "/healthz", "").await, (405, not_allowed));
+    }
+[[- if .Example ]]
+
+    #[tokio::test]
+    async fn answers_task_requests() {
+        let task = json!({"id": "1", "title": "Write docs"});
+        let cases = [
+            (
+                "POST",
+                "/tasks",
+                r#"{"title":" Write docs "}"#,
+                201,
+                task.clone(),
+            ),
+            (
+                "POST",
+                "/tasks",
+                r#"{"title":" "}"#,
+                400,
+                json!({"error": "task title is empty"}),
+            ),
+            (
+                "POST",
+                "/tasks",
+                r#"{"title":"break"}"#,
+                500,
+                json!({"error": "internal error"}),
+            ),
+            (
+                "POST",
+                "/tasks",
+                r#"{"title":"panic"}"#,
+                500,
+                json!({"error": "internal error"}),
+            ),
+            ("GET", "/tasks/1", "", 200, task),
+            (
+                "GET",
+                "/tasks/a%20b",
+                "",
+                200,
+                json!({"id": "a b", "title": "Write docs"}),
+            ),
+            (
+                "GET",
+                "/tasks/2",
+                "",
+                404,
+                json!({"error": "task not found"}),
+            ),
+        ];
+        for (method, path, body, status, expected) in cases {
+            let (got, answer) = send(method, path, body).await;
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            assert_eq!((got, answer), (status, expected), "{method} {path} {body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refuses_bad_bodies() {
+        let large = " ".repeat(2 << 20);
+        for (body, status) in [
+            ("{}", 400),
+            (r#"{"title":5}"#, 400),
+            ("{", 400),
+            (&large, 413),
+        ] {
+            let (got, answer) = send("POST", "/tasks", body).await;
+            assert_eq!(got, status);
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            assert!(answer["error"].is_string());
+        }
+    }
+[[- end ]]
+}

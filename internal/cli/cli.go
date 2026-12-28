@@ -5,14 +5,13 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
-	"unicode"
 
+	"github.com/lein3000zzz/lein3000-ui-cli-go/lein"
+	"github.com/lein3000zzz/lein3000-ui-cli-go/lein/ask"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
@@ -20,6 +19,7 @@ import (
 )
 
 // Exit codes. Scripts can tell a broken architecture from a failed command.
+// lein.Report adds 130 for a cancelled command and 143 for a terminated one.
 const (
 	exitOK         = 0
 	exitViolations = 1
@@ -31,16 +31,19 @@ var errViolations = errors.New("the architecture is broken")
 
 // environment is what the commands need from the outside.
 type environment struct {
-	stdin          io.Reader
-	stdout, stderr io.Writer
-	asker          asker // nil if nobody can answer
-	source         fetch.Source
+	stdin  io.Reader
+	stdout io.Writer     // for JSON
+	ui     *lein.Printer // for everything a person reads
+	asker  asker         // nil if nobody can answer
+	source fetch.Source
 }
 
 // Run executes the command line and returns the process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
+	ui := lein.New(lein.WithOutputs(stdout, stderr))
+	lein.SetDefault(ui) // where questions appear
 	return environment{
-		stdin: os.Stdin, stdout: stdout, stderr: stderr, asker: findAsker(os.Stdin, stderr), source: fetch.Default(),
+		stdin: os.Stdin, stdout: stdout, ui: ui, asker: findAsker(os.Stdin, stderr), source: fetch.Default(),
 	}.run(args)
 }
 
@@ -51,12 +54,10 @@ func findAsker(stdin *os.File, stderr io.Writer) asker {
 	if !ok || os.Getenv("CI") != "" || !term.IsTerminal(fd(stdin)) || !term.IsTerminal(fd(screen)) {
 		return nil
 	}
-	// Some terminals do not know their size, and the form cannot do without.
-	width, height, err := term.GetSize(fd(screen))
-	if os.Getenv("ACCESSIBLE") != "" || os.Getenv("TERM") == "dumb" || err != nil || width == 0 || height == 0 {
+	if os.Getenv("ACCESSIBLE") != "" || !ask.CanAsk() {
 		return plainAsker{in: bufio.NewReader(stdin), out: screen}
 	}
-	return formAsker{in: stdin, out: screen}
+	return leinAsker{}
 }
 
 func fd(file *os.File) int { return int(file.Fd()) } // #nosec G115 -- descriptors are small
@@ -69,32 +70,42 @@ func (env environment) run(args []string) int {
 	root.SetArgs(args)
 	root.SetIn(env.stdin)
 	root.SetOut(env.stdout)
-	root.SetErr(env.stderr)
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := untilSignal()
 	defer stop()
-	// A second signal ends the process at once, should the first be ignored.
-	context.AfterFunc(ctx, stop)
 	err := root.ExecuteContext(ctx)
-	switch {
-	case err == nil:
-		return exitOK
-	case errors.Is(err, errViolations):
-		return exitViolations
-	default:
-		_, _ = fmt.Fprintln(env.stderr, "error:", printable(err.Error()))
-		return exitError
+	if err != nil && ctx.Err() != nil {
+		err = context.Cause(ctx) // whatever failed, it failed because of the signal
 	}
+	if errors.Is(err, errViolations) {
+		return exitViolations
+	}
+	code := env.ui.Report(err)
+	if code == exitViolations {
+		return exitError // 1 has a meaning of its own here
+	}
+	return code
 }
 
-// printable replaces control characters, because messages can quote text from
-// downloaded files, and terminals act on some of them.
-func printable(text string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) && r != '\n' && r != '\t' {
-			return unicode.ReplacementChar
+// untilSignal returns a context that ends at the first signal to stop, with
+// lein.ErrCancelled or lein.ErrTerminated as its cause. A second signal ends the
+// process at once, should the first be ignored.
+func untilSignal() (ctx context.Context, stop func()) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		defer signal.Stop(signals)
+		select {
+		case <-ctx.Done():
+		case s := <-signals:
+			if s == syscall.SIGTERM {
+				cancel(lein.ErrTerminated)
+			} else {
+				cancel(lein.ErrCancelled)
+			}
 		}
-		return r
-	}, text)
+	}()
+	return ctx, func() { cancel(nil) }
 }
 
 func newRoot(env environment) *cobra.Command {
@@ -109,6 +120,6 @@ func newRoot(env environment) *cobra.Command {
 			return cmd.Help()
 		},
 	}
-	root.AddCommand(newInit(env), newCheck(), newSync())
+	root.AddCommand(newInit(env), newCheck(env), newSync(env))
 	return root
 }

@@ -1,0 +1,36 @@
+.DEFAULT_GOAL := build
+[[- if eq .Guard "full" ]]
+
+# See https://github.com/lein3000zzz/project-northstar#install
+NORTHSTAR ?= northstar
+[[- end ]]
+
+.PHONY: build run test
+[[- if ne .Guard "none" ]] lint[[ end ]]
+[[- if eq .Guard "full" ]] check[[ end ]]
+
+node_modules: package.json package-lock.json
+	npm ci
+	@touch node_modules
+
+# Node.js runs TypeScript directly, so this only checks the types.
+build: node_modules
+	npm run typecheck
+
+run: node_modules
+	npm start
+
+test: node_modules
+	npm test
+[[- if ne .Guard "none" ]]
+
+# Code style, then the architecture rules.
+lint: node_modules
+	npm run lint
+[[- end ]]
+[[- if eq .Guard "full" ]]
+
+# The architecture rules, plus proof that nobody loosened them.
+check:
+	$(NORTHSTAR) check
+[[- end ]]

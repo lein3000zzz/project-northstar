@@ -1,0 +1,82 @@
+[[- if .Example -]]
+use domain::Task;
+use ports::{TaskError, TaskRepository, TaskService};
+use uuid::Uuid;
+
+/// Implements [`TaskService`] on top of a repository.
+pub struct Tasks<R> {
+    repository: R,
+}
+
+impl<R: TaskRepository> Tasks<R> {
+    pub fn new(repository: R) -> Self {
+        Self { repository }
+    }
+}
+
+impl<R: TaskRepository> TaskService for Tasks<R> {
+    async fn create(&self, title: &str) -> Result<Task, TaskError> {
+        let task = Task::new(Uuid::new_v4(), title)?;
+        self.repository.save(task.clone()).await?;
+        Ok(task)
+    }
+
+    async fn get(&self, id: &str) -> Result<Task, TaskError> {
+        self.repository.find(id).await?.ok_or(TaskError::NotFound)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use ports::StorageError;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct FakeTasks {
+        saved: Mutex<Vec<Task>>,
+        broken: bool,
+    }
+
+    impl TaskRepository for FakeTasks {
+        async fn save(&self, task: Task) -> Result<(), StorageError> {
+            if self.broken {
+                return Err(StorageError::new("disk full"));
+            }
+            self.saved.lock().unwrap().push(task);
+            Ok(())
+        }
+
+        async fn find(&self, id: &str) -> Result<Option<Task>, StorageError> {
+            let saved = self.saved.lock().unwrap();
+            Ok(saved.iter().find(|task| task.id() == id).cloned())
+        }
+    }
+
+    #[tokio::test]
+    async fn finds_what_it_created() {
+        let tasks = Tasks::new(FakeTasks::default());
+        let created = tasks.create("Write docs").await.unwrap();
+        assert_eq!(tasks.get(created.id()).await.unwrap(), created);
+    }
+
+    #[tokio::test]
+    async fn reports_failures() {
+        let tasks = Tasks::new(FakeTasks {
+            broken: true,
+            ..Default::default()
+        });
+        assert!(matches!(
+            tasks.create("").await,
+            Err(TaskError::TitleEmpty(_))
+        ));
+        assert!(matches!(
+            tasks.create("Write docs").await,
+            Err(TaskError::Storage(_))
+        ));
+        assert!(matches!(tasks.get("nope").await, Err(TaskError::NotFound)));
+    }
+}
+[[- end ]]

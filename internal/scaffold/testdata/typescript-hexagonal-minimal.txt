@@ -1,0 +1,273 @@
+==> .gitignore <==
+node_modules/
+coverage/
+.env
+
+.idea/
+.vscode/
+.DS_Store
+
+==> Makefile <==
+.DEFAULT_GOAL := build
+
+.PHONY: build run test
+
+node_modules: package.json package-lock.json
+	npm ci
+	@touch node_modules
+
+# Node.js runs TypeScript directly, so this only checks the types.
+build: node_modules
+	npm run typecheck
+
+run: node_modules
+	npm start
+
+test: node_modules
+	npm test
+
+==> README.md <==
+# orders
+
+A TypeScript HTTP service in a hexagonal architecture. It needs Node.js 22.18 or
+newer, which runs TypeScript without a build step.
+
+```sh
+make run    # listens on :8080, set ADDR to change it
+make test
+```
+
+## Layout
+
+| Path | Holds | May import |
+|---|---|---|
+| `src/domain` | Entities and business rules | nothing else in the project |
+| `src/ports` | Interfaces between the core and the outside | `domain` |
+| `src/app` | Use cases | `domain`, `ports` |
+| `src/adapters` | HTTP, storage, and other outside systems | `domain`, `ports`, `app` |
+| `src/main` | Wiring | everything |
+| `tests` | Tests | everything |
+
+The rules are defined in [`northstar.yaml`](northstar.yaml).
+
+==> api/openapi.yaml <==
+openapi: 3.1.0
+info:
+  title: "orders"
+  version: 0.1.0
+paths:
+  /healthz:
+    get:
+      summary: Report that the service is running
+      responses:
+        "204":
+          description: Running
+
+==> configs/example.env <==
+# Settings are read from the environment. These are the defaults.
+ADDR=:8080
+
+==> northstar.yaml <==
+# The architecture of this project and the rules it follows.
+schema: 1
+language: typescript
+architecture: hexagonal
+guard: none
+templates: 0.2.0
+
+# What each layer may import. Code outside these directories is rejected, except
+# for tool settings such as vitest.config.ts in the project root.
+# external lists npm packages; "*" allows any. isolate keeps a layer's direct
+# subdirectories from importing each other.
+layers:
+  domain:
+    path: src/domain
+    may_import: []
+  ports:
+    path: src/ports
+    may_import: [domain]
+  app:
+    path: src/app
+    may_import: [domain, ports]
+  adapters:
+    path: src/adapters
+    may_import: [domain, ports, app]
+    external: ["*"]
+    isolate: true
+  main:
+    path: src/main
+    may_import: ["*"]
+    external: ["*"]
+  tests:
+    path: tests
+    may_import: ["*"]
+    external: ["*"]
+
+# Packages that may only be imported below the listed directories. An entry
+# covers the paths below it too, unless it ends in "$".
+confine:
+  fastify: [src/adapters/http]
+  node:child_process: [src/adapters, src/main, tests]
+  node:cluster: [src/adapters, src/main, tests]
+  node:dgram: [src/adapters, src/main, tests]
+  node:dns: [src/adapters, src/main, tests]
+  node:fs: [src/adapters, src/main, tests]
+  node:http: [src/adapters, src/main, tests]
+  node:http2: [src/adapters, src/main, tests]
+  node:https: [src/adapters, src/main, tests]
+  node:inspector: [src/adapters, src/main, tests]
+  node:module: [src/main, tests]
+  node:net: [src/adapters, src/main, tests]
+  node:process: [src/adapters, src/main, tests]
+  node:repl: [src/adapters, src/main, tests]
+  node:sqlite: [src/adapters, src/main, tests]
+  node:tls: [src/adapters, src/main, tests]
+  node:vm: [src/adapters, src/main, tests]
+  node:wasi: [src/adapters, src/main, tests]
+  node:worker_threads: [src/adapters, src/main, tests]
+
+==> package.json <==
+{
+  "name": "orders",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.18 || ^24 || >=26"
+  },
+  "scripts": {
+    "start": "node src/main/index.ts",
+    "dev": "node --watch src/main/index.ts",
+    "typecheck": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "fastify": "5.12.10"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "typescript": "7.1.2",
+    "vitest": "5.1.2"
+  }
+}
+
+==> src/adapters/http/server.ts <==
+import Fastify, {
+  type FastifyError,
+  type FastifyInstance,
+  type FastifyReply,
+} from "fastify";
+
+const requestTimeout = 10_000;
+const maxBodyBytes = 1 << 20;
+
+/** Returns a server with every route registered. */
+export function newServer(options = { log: true }): FastifyInstance {
+  const server = Fastify({
+    logger: options.log,
+    requestTimeout,
+    bodyLimit: maxBodyBytes,
+    ajv: { customOptions: { coerceTypes: false } },
+    frameworkErrors: (error, _request, reply) => {
+      const status = error.statusCode ?? 400;
+      (reply as FastifyReply).code(status).send({ error: error.message });
+    },
+  });
+  server.setErrorHandler<FastifyError>((error, request, reply) => {
+    const status = statusOf(error);
+    if (status >= 500) {
+      request.log.error(error);
+    }
+    const message = status >= 500 ? "internal error" : error.message;
+    return reply.code(status).send({ error: message });
+  });
+  server.setNotFoundHandler((_request, reply) =>
+    reply.code(404).send({ error: "not found" }),
+  );
+
+  server.get("/healthz", (_request, reply) => reply.code(204).send());
+  return server;
+}
+
+function statusOf(error: FastifyError): number {
+  return error.statusCode ?? 500;
+}
+
+==> src/app/README.md <==
+Use cases, built on the domain and the ports.
+
+==> src/domain/README.md <==
+Entities and business rules. This layer imports nothing else from the project.
+
+==> src/main/index.ts <==
+import { newServer } from "../adapters/http/server.ts";
+
+const address = process.env.ADDR || ":8080";
+const separator = address.lastIndexOf(":");
+const host =
+  address.slice(0, Math.max(separator, 0)).replace(/^\[|\]$/g, "") || "0.0.0.0";
+const port = Number(address.slice(separator + 1));
+
+const server = newServer();
+
+const shutdownTimeout = 8_000;
+
+// Lets open requests finish, for a while. A second signal ends the process at
+// once.
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => {
+    setTimeout(
+      () => server.server.closeAllConnections(),
+      shutdownTimeout,
+    ).unref();
+    void server.close();
+  });
+}
+
+try {
+  await server.listen({ host, port });
+} catch (error) {
+  server.log.error(error);
+  process.exitCode = 1;
+}
+
+==> src/ports/README.md <==
+Interfaces between the application and the outside world.
+
+==> tests/server.test.ts <==
+import { describe, expect, it } from "vitest";
+import { newServer } from "../src/adapters/http/server.ts";
+
+describe("server", () => {
+  const server = newServer({ log: false });
+
+  it("reports its health", async () => {
+    const response = await server.inject("/healthz");
+    expect(response.statusCode).toBe(204);
+  });
+
+  it("answers unknown paths with an error", async () => {
+    const response = await server.inject("/nope");
+    expect(response.statusCode).toBe(404);
+    expect(response.json()).toEqual({ error: "not found" });
+  });
+});
+
+==> tsconfig.json <==
+{
+  "compilerOptions": {
+    "target": "es2024",
+    "module": "nodenext",
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true
+  },
+  "include": ["src", "tests"]
+}
+

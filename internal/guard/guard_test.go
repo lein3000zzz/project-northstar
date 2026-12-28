@@ -49,6 +49,26 @@ func TestGoFiles(t *testing.T) {
 	}
 }
 
+func TestRustRejectsNamesThatCannotMatch(t *testing.T) {
+	for _, entry := range []string{"std", "std::", "std::fs::*", "a b", "core::net", ""} {
+		m := goManifest()
+		m.Language = "rust"
+		m.Layers["app"] = manifest.Layer{Path: "crates/app"}
+		m.Confine = map[string][]string{entry: {"crates/main"}}
+		if _, err := guard.Files(m); err == nil {
+			t.Errorf("confine accepts %q", entry)
+		}
+	}
+}
+
+func TestTestExternalIsOnlyForRust(t *testing.T) {
+	m := goManifest()
+	m.Layers["app"] = manifest.Layer{Path: "internal/app", TestExternal: []string{"example.com/x"}}
+	if _, err := guard.Files(m); err == nil {
+		t.Error("it would be ignored, which must be an error")
+	}
+}
+
 func TestGuardNoneHasNoFiles(t *testing.T) {
 	m := goManifest()
 	m.Guard = manifest.GuardNone
@@ -105,6 +125,18 @@ func TestGoFilesRejectPackagesThatCannotMatch(t *testing.T) {
 		m.Layers["app"] = manifest.Layer{Path: "internal/app", External: []string{pkg}}
 		if _, err := guard.Files(m); err == nil {
 			t.Errorf("external accepts %q", pkg)
+		}
+	}
+}
+
+func TestTypeScriptRejectsPackagesThatCannotMatch(t *testing.T) {
+	for _, pkg := range []string{"fs", "http/", "node:nope", "Fastify!", "../x", ""} {
+		m := goManifest()
+		m.Language = "typescript"
+		m.Layers["app"] = manifest.Layer{Path: "src/app"}
+		m.Confine = map[string][]string{pkg: {"cmd"}}
+		if _, err := guard.Files(m); err == nil {
+			t.Errorf("confine accepts %q", pkg)
 		}
 	}
 }

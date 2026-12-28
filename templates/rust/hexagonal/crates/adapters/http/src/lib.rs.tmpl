@@ -1,0 +1,10 @@
+//! Serves the application over HTTP. The HTTP library is an implementation
+//! detail that no other crate sees.
+
+mod error;
+mod server;
+[[- if .Example ]]
+mod tasks;
+[[- end ]]
+
+pub use server::serve;

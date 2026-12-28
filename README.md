@@ -35,8 +35,17 @@ the ones built into the binary. Downloads are verified against a checksum, and
 templates can only produce files: they cannot run anything.
 
 - `--offline` uses the built-in templates and never touches the network.
-- `--template-version 0.1.0` uses exactly that version, or fails. A project's
+- `--template-version 0.2.0` uses exactly that version, or fails. A project's
   version is recorded in its `northstar.yaml`.
+
+### Languages
+
+| | Go | TypeScript | Rust |
+|---|---|---|---|
+| Needs | Go 1.27 | Node.js 22.18, without a build step | Rust 1.89 |
+| HTTP | fasthttp or net/http (`--http`) | Fastify | axum |
+| Style | golangci-lint | Biome | rustfmt, Clippy |
+| Layers without `northstar check` | go-arch-lint, depguard | dependency-cruiser | one crate per layer, so the compiler |
 
 ### Rules
 
@@ -60,24 +69,29 @@ layers:
     external: ["*"]
 ```
 
+In TypeScript projects, settings such as `vitest.config.ts` may stay in the root.
+Directories that tools look for there, such as `__mocks__` or `scripts`, need a
+layer like any other.
+
 `northstar.yaml` is the source of truth, so `check` cannot tell whether a change
 to it was intended. Review those changes like you would review code.
 
 `northstar check` exits with 0 if the architecture is intact, 1 if it is broken,
-and 2 if it could not be checked. Add `--json` for machine-readable output.
+and 2 if it could not be checked. Add `--json` for machine-readable output. Any
+command exits with 130 when it is cancelled, and with 143 after SIGTERM.
 
 ## Architectures
 
 | | Go | TypeScript | Rust |
 |---|---|---|---|
-| Hexagonal | yes | next | next |
+| Hexagonal | yes | yes | yes |
 | Vertical slice | planned | planned | planned |
 | Modular monolith | planned | planned | planned |
 | Event-driven | planned | planned | planned |
 
 ## Development
 
-You need Go 1.27 or newer and
+You need Go 1.27 or newer, Node.js and Rust for `make e2e`, and
 [golangci-lint](https://golangci-lint.run/docs/welcome/install/) v2.
 
 ```sh

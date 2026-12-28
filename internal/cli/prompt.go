@@ -29,7 +29,7 @@ func (a *answers) complete(ctx context.Context, asker asker, catalog bundle.Cata
 	var questions []question
 	if a.dir == "" {
 		questions = append(questions, question{
-			title: "Directory", help: "Its name becomes the project's name.", example: "orders", value: &a.dir,
+			title: "Which directory? Its name becomes the project's name.", flag: "a directory", value: &a.dir,
 			validate: func(dir string) error {
 				if strings.TrimSpace(dir) == "" {
 					return errors.New("a directory is needed, use . for the current one")
@@ -44,7 +44,7 @@ func (a *answers) complete(ctx context.Context, asker asker, catalog bundle.Cata
 		})
 	}
 	if a.language == "" {
-		q := question{title: "Language", value: &a.language}
+		q := question{title: "Which language?", flag: "--lang", value: &a.language}
 		for _, name := range slices.Sorted(maps.Keys(catalog.Languages)) {
 			q.choices = append(q.choices, choice{catalog.Languages[name].Title, name})
 		}
@@ -67,7 +67,7 @@ func (a *answers) complete(ctx context.Context, asker asker, catalog bundle.Cata
 	}
 	questions = nil
 	if a.architecture == "" {
-		q := question{title: "Architecture", value: &a.architecture}
+		q := question{title: "Which architecture?", flag: "--arch", value: &a.architecture}
 		for _, name := range slices.Sorted(maps.Keys(lang.Architectures)) {
 			q.choices = append(q.choices, choice{name + ": " + lang.Architectures[name], name})
 		}
@@ -75,7 +75,7 @@ func (a *answers) complete(ctx context.Context, asker asker, catalog bundle.Cata
 	}
 	if a.language == "go" && a.module == "" {
 		questions = append(questions, question{
-			title: "Go module path", example: "github.com/you/orders", value: &a.module, validate: scaffold.CheckModule,
+			title: "Which Go module path, such as github.com/you/orders?", flag: "--module", value: &a.module, validate: scaffold.CheckModule,
 		})
 	}
 	chosen := map[string]*string{}
@@ -85,7 +85,7 @@ func (a *answers) complete(ctx context.Context, asker asker, catalog bundle.Cata
 		}
 		value := lang.Options[name].Default
 		chosen[name] = &value
-		q := question{title: lang.Options[name].Title, value: &value}
+		q := question{title: "Which " + lang.Options[name].Title + "?", flag: "--" + name, value: &value}
 		for _, v := range lang.Options[name].Values {
 			q.choices = append(q.choices, choice{v, v})
 		}
@@ -93,7 +93,7 @@ func (a *answers) complete(ctx context.Context, asker asker, catalog bundle.Cata
 	}
 	if !isSet("guard") {
 		questions = append(questions, question{
-			title: "How strictly should the architecture be enforced?", value: &a.guard,
+			title: "How strictly should the architecture be enforced?", flag: "--guard", value: &a.guard,
 			choices: []choice{
 				{"full: lint rules, CI, and northstar check", string(manifest.GuardFull)},
 				{"lint: lint rules and CI", string(manifest.GuardLint)},
@@ -104,7 +104,7 @@ func (a *answers) complete(ctx context.Context, asker asker, catalog bundle.Cata
 	rules := "no"
 	if !isSet("agents") {
 		questions = append(questions, question{
-			title: "Add rules for coding agents?", help: "AGENTS.md files that explain the architecture.", value: &rules,
+			title: "Add AGENTS.md files that explain the architecture to coding agents?", flag: "--agents", yesNo: true, value: &rules,
 			choices: []choice{{"No", "no"}, {"Yes", "yes"}},
 		})
 	}

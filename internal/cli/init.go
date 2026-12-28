@@ -3,7 +3,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/lein3000zzz/lein3000-ui-cli-go/lein"
 	"github.com/spf13/cobra"
 
 	"github.com/lein3000zzz/project-northstar/internal/bundle"
@@ -57,14 +57,14 @@ func newInit(env environment) *cobra.Command {
 			"It uses the newest published templates that this version understands, or the\n" +
 			"built-in ones if there are none or they cannot be reached.",
 		Example: "  northstar init orders --lang go --arch hexagonal --module github.com/you/orders\n" +
-			"  northstar init orders --lang go --arch hexagonal --module github.com/you/orders --agents",
+			"  northstar init orders --lang typescript --arch hexagonal --agents",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return runInit(cmd, env, args, flags)
 		},
 	}
 	f := cmd.Flags()
-	f.StringVarP(&flags.language, "lang", "l", "", "language: go")
+	f.StringVarP(&flags.language, "lang", "l", "", "language: "+strings.Join(manifest.Languages(), " or "))
 	f.StringVarP(&flags.architecture, "arch", "a", "", "architecture: hexagonal")
 	f.StringVarP(&flags.name, "name", "n", "", "project name (default: the directory's name)")
 	f.StringVarP(&flags.module, "module", "m", "", "Go module path, such as github.com/you/orders")
@@ -117,15 +117,12 @@ func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags
 	if err := a.check(); err != nil {
 		return err
 	}
-	if ask && !flags.offline {
-		_, _ = fmt.Fprintln(env.stderr, "Checking for newer templates...")
-	}
-	b, note, err := loadTemplates(cmd.Context(), env.source, pinned, flags.offline)
+	b, reason, err := env.loadTemplates(cmd.Context(), pinned, flags.offline, flags.json)
 	if err != nil {
 		return err
 	}
-	if note != "" {
-		_, _ = fmt.Fprintln(env.stderr, "note:", printable(note))
+	if reason != nil {
+		env.ui.Notice("Using the built-in templates "+b.Catalog.Version, "Could not get newer ones: "+reason.Error())
 	}
 	if ask {
 		if err := a.checkCatalog(b.Catalog); err != nil {
@@ -133,7 +130,7 @@ func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags
 			if builtIn == nil || a.checkCatalog(builtIn.Catalog) != nil {
 				return err
 			}
-			noteFallback(env.stderr, b, builtIn, err)
+			noteFallback(env.ui, b, builtIn, err)
 			b = builtIn
 		}
 		if err := a.complete(cmd.Context(), env.asker, b.Catalog, set); err != nil {
@@ -167,11 +164,11 @@ func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags
 		if fallbackErr != nil {
 			return err // so the request is at fault, not the templates
 		}
-		noteFallback(env.stderr, b, builtIn, err)
+		noteFallback(env.ui, b, builtIn, err)
 		project = other
 	}
 	if cmd.Context().Err() != nil {
-		return errCancelled
+		return lein.ErrCancelled
 	}
 
 	result := initResult{
@@ -186,7 +183,7 @@ func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags
 		Files:        project.Paths(),
 	}
 	if flags.dryRun {
-		return report(env.stdout, result, flags.json, a.dir)
+		return env.report(result, flags.json, a.dir)
 	}
 	if err := project.Write(abs); err != nil {
 		return err
@@ -195,10 +192,13 @@ func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags
 		result.Git, err = gitInit(cmd, abs)
 		if err != nil {
 			// The project itself is complete, so this is not a failure.
-			_, _ = fmt.Fprintln(env.stderr, "warning: no git repository was created:", err)
+			env.ui.Notice("No git repository was created", err.Error())
+			if cmd.Context().Err() != nil {
+				return lein.ErrCancelled
+			}
 		}
 	}
-	return report(env.stdout, result, flags.json, a.dir)
+	return env.report(result, flags.json, a.dir)
 }
 
 // parseAgents expands "all" and catches a mistake that would otherwise create a
@@ -306,9 +306,9 @@ func fallback(b *bundle.Bundle, pinned string) *bundle.Bundle {
 	return builtIn
 }
 
-func noteFallback(w io.Writer, b, builtIn *bundle.Bundle, reason error) {
-	_, _ = fmt.Fprintln(w, "note:", printable(fmt.Sprintf(
-		"templates %s do not work here, using the built-in %s: %v", b.Catalog.Version, builtIn.Catalog.Version, reason)))
+func noteFallback(ui *lein.Printer, b, builtIn *bundle.Bundle, reason error) {
+	ui.Notice("Using the built-in templates "+builtIn.Catalog.Version,
+		"Templates "+b.Catalog.Version+" do not work here: "+reason.Error())
 }
 
 var shellSafe = regexp.MustCompile(`^[A-Za-z0-9_./~:\\-]+$`)
@@ -317,29 +317,29 @@ func shellQuote(s string) string {
 	if shellSafe.MatchString(s) {
 		return s
 	}
+	if quoted := visible(s); quoted != s {
+		return "$'" + strings.ReplaceAll(quoted[1:len(quoted)-1], "'", `\'`) + "'"
+	}
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func report(w io.Writer, result initResult, asJSON bool, dir string) error {
+func (env environment) report(result initResult, asJSON bool, dir string) error {
 	if asJSON {
-		return writeJSON(w, result)
+		return writeJSON(env.stdout, result)
 	}
-	var out strings.Builder
 	if result.DryRun {
-		fmt.Fprintf(&out, "Would create %d files in %s:\n", len(result.Files), result.Directory)
-		for _, file := range result.Files {
-			fmt.Fprintf(&out, "  %s\n", file)
-		}
-	} else {
-		fmt.Fprintf(&out, "Created %s (%s, %s) in %s\n\nNext:\n",
-			result.Name, result.Language, result.Architecture, result.Directory)
-		if dir != "." {
-			fmt.Fprintf(&out, "  cd %s\n", shellQuote(dir))
-		}
-		out.WriteString("  make test\n  make run\n")
+		env.ui.Printf("Would create %d files in %s\n\n", len(result.Files), result.Directory)
+		env.ui.Tree(filepath.Base(result.Directory), result.Files...)
+		return nil
 	}
-	_, err := io.WriteString(w, out.String())
-	return err
+	env.ui.Printf("Created %s (%s, %s) in %s\n\nNext:\n",
+		result.Name, result.Language, result.Architecture, result.Directory)
+	next := []string{"make test", "make run"}
+	if dir != "." {
+		next = append([]string{"cd " + shellQuote(dir)}, next...)
+	}
+	env.ui.Code(next...)
+	return nil
 }
 
 // gitInit creates a repository in dir unless it is already inside one.

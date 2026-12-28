@@ -1,0 +1,63 @@
+import Fastify, {
+  type FastifyError,
+  type FastifyInstance,
+  type FastifyReply,
+} from "fastify";
+[[- if .Example ]]
+import { TaskNotFoundError, TaskTitleEmptyError } from "../../domain/task.ts";
+import type { TaskService } from "../../ports/tasks.ts";
+import { registerTasks } from "./tasks.ts";
+[[- end ]]
+
+const requestTimeout = 10_000;
+const maxBodyBytes = 1 << 20;
+
+/** Returns a server with every route registered. */
+[[- if .Example ]]
+export function newServer(
+  tasks: TaskService,
+  options = { log: true },
+): FastifyInstance {
+[[- else ]]
+export function newServer(options = { log: true }): FastifyInstance {
+[[- end ]]
+  const server = Fastify({
+    logger: options.log,
+    requestTimeout,
+    bodyLimit: maxBodyBytes,
+    ajv: { customOptions: { coerceTypes: false } },
+    frameworkErrors: (error, _request, reply) => {
+      const status = error.statusCode ?? 400;
+      (reply as FastifyReply).code(status).send({ error: error.message });
+    },
+  });
+  server.setErrorHandler<FastifyError>((error, request, reply) => {
+    const status = statusOf(error);
+    if (status >= 500) {
+      request.log.error(error);
+    }
+    const message = status >= 500 ? "internal error" : error.message;
+    return reply.code(status).send({ error: message });
+  });
+  server.setNotFoundHandler((_request, reply) =>
+    reply.code(404).send({ error: "not found" }),
+  );
+
+  server.get("/healthz", (_request, reply) => reply.code(204).send());
+[[- if .Example ]]
+  registerTasks(server, tasks);
+[[- end ]]
+  return server;
+}
+
+function statusOf(error: FastifyError): number {
+[[- if .Example ]]
+  if (error instanceof TaskTitleEmptyError) {
+    return 400;
+  }
+  if (error instanceof TaskNotFoundError) {
+    return 404;
+  }
+[[- end ]]
+  return error.statusCode ?? 500;
+}

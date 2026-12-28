@@ -1,0 +1,7 @@
+# Ports
+
+Traits between the core and the outside. No implementations.
+
+- Speak in domain types. HTTP, SQL, and third-party types never appear here.
+- Return a `Send` future from anything that may do I/O.
+- Keep traits as small as their callers need.

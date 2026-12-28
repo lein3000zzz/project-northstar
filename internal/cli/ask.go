@@ -9,55 +9,71 @@ import (
 	"strconv"
 	"strings"
 
-	tea "charm.land/bubbletea/v2"
-	"charm.land/huh/v2"
+	"github.com/lein3000zzz/lein3000-ui-cli-go/lein"
+	"github.com/lein3000zzz/lein3000-ui-cli-go/lein/ask"
 )
-
-var errCancelled = errors.New("cancelled, nothing was created")
 
 // question asks for one value: a choice if it has choices, text otherwise.
 type question struct {
-	title, help string
-	example     string // for text
-	choices     []choice
-	value       *string // holds the default, receives the answer
-	validate    func(string) error
+	title    string
+	flag     string // that answers it
+	choices  []choice
+	yesNo    bool    // the choices are just no and yes, in this order
+	value    *string // holds the default, receives the answer
+	validate func(string) error
 }
 
 type choice struct{ label, value string }
 
-// asker puts questions to a person. It returns errCancelled if they stop, or
-// if ctx ends first.
+// asker puts questions to a person. It returns lein.ErrCancelled or
+// lein.ErrTerminated if they are not all answered.
 type asker interface {
 	ask(ctx context.Context, questions []question) error
 }
 
-// formAsker shows all questions at once in an interactive form.
-type formAsker struct {
-	in  io.Reader
-	out io.Writer
+// leinAsker asks interactively, on the default lein.Printer.
+type leinAsker struct{}
+
+func (leinAsker) ask(ctx context.Context, questions []question) error {
+	for _, q := range questions {
+		if ctx.Err() != nil {
+			return lein.ErrCancelled
+		}
+		if err := q.askLein(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func (a formAsker) ask(ctx context.Context, questions []question) error {
-	var fields []huh.Field
-	for _, q := range questions {
-		if q.choices != nil {
-			var options []huh.Option[string]
-			for _, c := range q.choices {
-				options = append(options, huh.NewOption(c.label, c.value))
-			}
-			fields = append(fields, huh.NewSelect[string]().Title(q.title).Description(q.help).Options(options...).Value(q.value))
-			continue
+func (q question) askLein() error {
+	flag := ask.WithFlag(q.flag)
+	if q.choices == nil {
+		// Optional, so that validate explains what is wrong with an empty answer.
+		answer, err := ask.Text(q.title, flag, ask.WithOptional(), ask.WithDefault(*q.value), ask.WithCheck(q.validate))
+		if err == nil {
+			*q.value = answer
 		}
-		fields = append(fields, huh.NewInput().Title(q.title).Description(q.help).Placeholder(q.example).Value(q.value).Validate(q.validate))
+		return err
 	}
-	// Bubble Tea would treat SIGTERM as if the form had been submitted. ctx
-	// ends on signals instead. WithProgramOptions must come first, because it
-	// replaces what the others add.
-	err := huh.NewForm(huh.NewGroup(fields...)).WithProgramOptions(tea.WithoutSignalHandler()).
-		WithInput(a.in).WithOutput(a.out).RunWithContext(ctx)
-	if ctx.Err() != nil || errors.Is(err, huh.ErrUserAborted) {
-		return errCancelled
+	if q.yesNo {
+		yes, err := ask.Confirm(q.title, flag)
+		if err == nil && yes {
+			*q.value = q.choices[1].value
+		}
+		return err
+	}
+	var labels []string
+	chosen := 0
+	for i, c := range q.choices {
+		labels = append(labels, c.label)
+		if c.value == *q.value {
+			chosen = i
+		}
+	}
+	i, err := ask.PickOne(q.title, labels, flag, ask.WithChosen(chosen))
+	if err == nil {
+		*q.value = q.choices[i].value
 	}
 	return err
 }
@@ -72,6 +88,9 @@ type plainAsker struct {
 func (a plainAsker) ask(ctx context.Context, questions []question) error {
 	for _, q := range questions {
 		if err := a.askOne(ctx, q); err != nil {
+			if errors.Is(err, lein.ErrCancelled) {
+				_, _ = io.WriteString(a.out, "\ncancelled, nothing was created\n")
+			}
 			return err
 		}
 	}
@@ -81,13 +100,7 @@ func (a plainAsker) ask(ctx context.Context, questions []question) error {
 func (a plainAsker) askOne(ctx context.Context, q question) error {
 	var text strings.Builder
 	fmt.Fprintf(&text, "\n%s\n", q.title)
-	if q.help != "" {
-		fmt.Fprintf(&text, "%s\n", q.help)
-	}
 	prompt := "> "
-	if q.example != "" {
-		prompt = "for example " + q.example + "> "
-	}
 	for i, c := range q.choices {
 		fmt.Fprintf(&text, "  %d. %s\n", i+1, c.label)
 		if c.value == *q.value {
@@ -133,7 +146,7 @@ func (q question) parse(line string) (string, error) {
 	return q.choices[n-1].value, nil
 }
 
-// readLine returns errCancelled at the end of the input, so that closing it
+// readLine returns lein.ErrCancelled at the end of the input, so that closing it
 // never counts as accepting the remaining defaults.
 func (a plainAsker) readLine(ctx context.Context) (string, error) {
 	type result struct {
@@ -148,10 +161,10 @@ func (a plainAsker) readLine(ctx context.Context) (string, error) {
 	}()
 	select {
 	case <-ctx.Done():
-		return "", errCancelled
+		return "", lein.ErrCancelled
 	case r := <-done:
 		if errors.Is(r.err, io.EOF) || ctx.Err() != nil {
-			return "", errCancelled
+			return "", lein.ErrCancelled
 		}
 		return strings.TrimSpace(r.line), r.err
 	}

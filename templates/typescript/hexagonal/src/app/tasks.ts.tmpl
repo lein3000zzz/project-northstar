@@ -1,0 +1,27 @@
+[[- if .Example -]]
+import { randomUUID } from "node:crypto";
+import { newTask, type Task, TaskNotFoundError } from "../domain/task.ts";
+import type { TaskRepository, TaskService } from "../ports/tasks.ts";
+
+export class Tasks implements TaskService {
+  readonly #repository: TaskRepository;
+
+  constructor(repository: TaskRepository) {
+    this.#repository = repository;
+  }
+
+  async create(title: string): Promise<Task> {
+    const task = newTask(randomUUID(), title);
+    await this.#repository.save(task);
+    return task;
+  }
+
+  async get(id: string): Promise<Task> {
+    const task = await this.#repository.find(id);
+    if (task === undefined) {
+      throw new TaskNotFoundError();
+    }
+    return task;
+  }
+}
+[[- end ]]

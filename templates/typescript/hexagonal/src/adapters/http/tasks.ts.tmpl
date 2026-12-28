@@ -1,0 +1,29 @@
+[[- if .Example -]]
+import type { FastifyInstance } from "fastify";
+import type { TaskService } from "../../ports/tasks.ts";
+
+const createBody = {
+  type: "object",
+  required: ["title"],
+  properties: { title: { type: "string" } },
+} as const;
+
+export function registerTasks(
+  server: FastifyInstance,
+  tasks: TaskService,
+): void {
+  server.post<{ Body: { title: string } }>(
+    "/tasks",
+    { schema: { body: createBody } },
+    async (request, reply) => {
+      const { id, title } = await tasks.create(request.body.title);
+      return reply.code(201).send({ id, title });
+    },
+  );
+
+  server.get<{ Params: { id: string } }>("/tasks/:id", async (request) => {
+    const { id, title } = await tasks.get(request.params.id);
+    return { id, title };
+  });
+}
+[[- end ]]

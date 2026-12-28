@@ -1,0 +1,8 @@
+//! Entities and business rules. This crate depends on nothing else in the
+//! project.
+[[- if .Example ]]
+
+mod task;
+
+pub use task::{Task, TitleEmpty};
+[[- end ]]

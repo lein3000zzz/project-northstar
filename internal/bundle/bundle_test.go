@@ -11,7 +11,7 @@ import (
 	"github.com/lein3000zzz/project-northstar/templates"
 )
 
-const catalog = `schema: 1
+const catalog = `schema: 2
 version: 1.0.0
 languages:
   go:
@@ -42,7 +42,7 @@ func TestEmbeddedBundleOpens(t *testing.T) {
 
 func TestOpenRejects(t *testing.T) {
 	tests := []struct{ name, old, new, want string }{
-		{"newer schema", "schema: 1", "schema: 2\nnew_field: x", "uses schema 2"},
+		{"newer schema", "schema: 2", "schema: 3\nnew_field: x", "uses schema 3"},
 		{"bad version", "1.0.0", "next", "not of the form"},
 		{"default outside values", "default: a", "default: c", "not one of its values"},
 		{"control characters", "title: Go", `title: "\e]52;c;eA==\a"`, "cannot be printed"},
@@ -199,5 +199,19 @@ func TestCheckClashes(t *testing.T) {
 		if (tt.want == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), tt.want)) {
 			t.Errorf("%s: err = %v, want %q", name, err, tt.want)
 		}
+	}
+}
+
+func TestOpenSkipsLanguagesItCannotCheck(t *testing.T) {
+	data := catalog + "  cobol:\n    title: COBOL\n    architectures: {hexagonal: x}\n"
+	b, err := bundle.Open(fstest.MapFS{"bundle.yaml": {Data: []byte(data)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Catalog.Language("cobol"); err == nil {
+		t.Error("a language without a check is offered")
+	}
+	if _, err := b.Catalog.Language("go"); err != nil {
+		t.Error(err)
 	}
 }

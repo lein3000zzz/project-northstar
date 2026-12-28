@@ -3,6 +3,7 @@ package check
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,15 +31,21 @@ func goManifest() *manifest.Manifest {
 // project writes a project that follows the rules, plus the given files.
 func project(t *testing.T, m *manifest.Manifest, files map[string]string) string {
 	t.Helper()
-	root := t.TempDir()
-	all := map[string]string{
+	return writeProject(t, m, map[string]string{
 		"go.mod":                      "module example.com/x\n",
 		"cmd/x/main.go":               "package main\nimport _ \"example.com/x/internal/adapters/web\"\nimport _ \"example.org/other\"\n",
 		"internal/domain/domain.go":   "package domain\nimport _ \"strings\"\n",
 		"internal/app/app.go":         "package app\nimport _ \"example.com/x/internal/domain\"\nimport _ \"example.org/lib/sub\"\n",
 		"internal/adapters/web/a.go":  "package web\nimport _ \"net/http\"\nimport _ \"example.com/x/internal/app\"\n",
 		"internal/adapters/disk/a.go": "package disk\n",
-	}
+	}, files)
+}
+
+// writeProject writes base with the generated configuration, then files.
+func writeProject(t *testing.T, m *manifest.Manifest, base, files map[string]string) string {
+	t.Helper()
+	root := t.TempDir()
+	all := maps.Clone(base)
 	generated, err := guard.Files(m)
 	if err != nil {
 		t.Fatal(err)
