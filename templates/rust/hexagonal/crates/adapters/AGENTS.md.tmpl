@@ -1,0 +1,7 @@
+# Adapters
+
+One crate per outside system. This is the only layer that knows about it.
+
+- Translate at the edge: outside types stay in the adapter, domain types go in.
+- Hold no business rules.
+- Adapters do not depend on each other.

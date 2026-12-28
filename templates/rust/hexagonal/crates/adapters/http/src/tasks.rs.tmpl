@@ -1,0 +1,64 @@
+[[- if .Example -]]
+use std::sync::Arc;
+
+use axum::extract::rejection::{JsonRejection, PathRejection};
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use domain::Task;
+use ports::TaskService;
+use serde::{Deserialize, Serialize};
+
+use crate::error::ApiError;
+
+#[derive(Deserialize)]
+struct CreateTask {
+    title: String,
+}
+
+#[derive(Serialize)]
+struct TaskBody {
+    id: String,
+    title: String,
+}
+
+impl From<Task> for TaskBody {
+    fn from(task: Task) -> Self {
+        Self {
+            id: task.id().to_owned(),
+            title: task.title().to_owned(),
+        }
+    }
+}
+
+pub(crate) fn routes<S: TaskService>(tasks: S) -> Router {
+    Router::new()
+        .route("/tasks", post(create::<S>))
+        .route("/tasks/{id}", get(find::<S>))
+        .with_state(Arc::new(tasks))
+}
+
+async fn create<S: TaskService>(
+    State(tasks): State<Arc<S>>,
+    body: Result<Json<CreateTask>, JsonRejection>,
+) -> Result<(StatusCode, Json<TaskBody>), ApiError> {
+    let Json(body) = body.map_err(|rejection| match rejection.status() {
+        StatusCode::UNPROCESSABLE_ENTITY => {
+            ApiError::new(StatusCode::BAD_REQUEST, rejection.body_text())
+        }
+        status => ApiError::new(status, rejection.body_text()),
+    })?;
+    let task = tasks.create(&body.title).await?;
+    Ok((StatusCode::CREATED, Json(task.into())))
+}
+
+async fn find<S: TaskService>(
+    State(tasks): State<Arc<S>>,
+    id: Result<Path<String>, PathRejection>,
+) -> Result<Json<TaskBody>, ApiError> {
+    let Path(id) =
+        id.map_err(|rejection| ApiError::new(rejection.status(), rejection.body_text()))?;
+    Ok(Json(tasks.get(&id).await?.into()))
+}
+[[- end ]]

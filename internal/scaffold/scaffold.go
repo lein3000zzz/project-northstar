@@ -130,6 +130,9 @@ func Generate(b *bundle.Bundle, req Request) (*Project, error) {
 	if err := CheckAgents(req.Agents); err != nil {
 		return nil, err
 	}
+	if req.Language == "rust" && slices.Contains([]string{"build", "deps", "examples", "incremental"}, req.Name) {
+		return nil, fmt.Errorf("project name %q is reserved by Cargo, choose another", req.Name)
+	}
 	if req.Language == "go" {
 		if err := CheckModule(req.Module); err != nil {
 			return nil, err
@@ -166,6 +169,11 @@ func Generate(b *bundle.Bundle, req Request) (*Project, error) {
 		return nil, fmt.Errorf("templates %s: %w", b.Catalog.Version, err)
 	}
 	maps.Copy(files, guards)
+	if req.Language == "rust" {
+		if err := finishCargoLock(files, req.Name); err != nil {
+			return nil, err
+		}
+	}
 	if err := bundle.CheckClashes(files); err != nil {
 		return nil, fmt.Errorf("templates %s: %w", b.Catalog.Version, err)
 	}
@@ -299,4 +307,31 @@ func makeDirs(root *os.Root, dir string) ([]string, error) {
 	default:
 		return created, err
 	}
+}
+
+// finishCargoLock puts the packages in Cargo.lock in order, which depends on the
+// project's name. Cargo refuses a file that it would write differently.
+func finishCargoLock(files map[string][]byte, name string) error {
+	const start = "[[package]]\n"
+	header, rest, ok := strings.Cut(string(files["Cargo.lock"]), start)
+	if !ok {
+		return nil
+	}
+	packages := strings.Split(strings.TrimSpace(rest), "\n\n"+start)
+	nameOf := func(entry string) string {
+		line, _, _ := strings.Cut(entry, "\n")
+		return strings.Trim(strings.TrimPrefix(line, "name = "), `"`)
+	}
+	taken := 0
+	for _, entry := range packages {
+		if nameOf(entry) == name {
+			taken++
+		}
+	}
+	if taken > 1 {
+		return fmt.Errorf("project name %q is the name of a crate it uses, choose another", name)
+	}
+	slices.SortStableFunc(packages, func(a, b string) int { return strings.Compare(nameOf(a), nameOf(b)) })
+	files["Cargo.lock"] = []byte(header + start + strings.Join(packages, "\n\n"+start) + "\n")
+	return nil
 }

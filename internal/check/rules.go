@@ -24,10 +24,17 @@ type reporter func(rule, format string, args ...any)
 // confined reports pkg if file may not import it.
 func (r rules) confined(file, pkg string, report reporter) {
 	for _, entry := range slices.Sorted(maps.Keys(r.manifest.Confine)) {
-		dirs := r.manifest.Confine[entry]
-		if covers(entry, pkg) && !slices.ContainsFunc(dirs, func(dir string) bool { return within(dir, file) }) {
-			report(RuleConfine, "%s may only be imported in %s", pkg, strings.Join(dirs, ", "))
+		if covers(entry, pkg) {
+			r.confinedTo(entry, file, pkg, report)
 		}
+	}
+}
+
+// confinedTo reports pkg unless file is in a directory that entry allows.
+func (r rules) confinedTo(entry, file, pkg string, report reporter) {
+	dirs := r.manifest.Confine[entry]
+	if !slices.ContainsFunc(dirs, func(dir string) bool { return within(dir, file) }) {
+		report(RuleConfine, "%s may only be imported in %s", pkg, strings.Join(dirs, ", "))
 	}
 }
 
@@ -101,7 +108,7 @@ func covers(entry, pkg string) bool {
 	if exact, ok := strings.CutSuffix(entry, manifest.Exact); ok {
 		return pkg == exact
 	}
-	return pkg == entry || within(entry, pkg)
+	return pkg == entry || within(entry, pkg) || strings.HasPrefix(pkg, entry+"::")
 }
 
 // within reports whether the slash-separated path is below dir.
@@ -120,12 +127,17 @@ func part(layer, dir string) string {
 }
 
 // leadsToCode reports whether a link points to a directory that contains code,
-// or may lead to some through another link.
+// perhaps through other links.
 func leadsToCode(name string, isCode func(file string) bool) bool {
+	return followLink(name, isCode, map[string]bool{})
+}
+
+func followLink(name string, isCode func(file string) bool, seen map[string]bool) bool {
 	target, err := filepath.EvalSymlinks(name)
-	if err != nil {
-		return false // The language cannot follow it either.
+	if err != nil || seen[target] {
+		return false // The language cannot follow it either, or it is known.
 	}
+	seen[target] = true
 	info, err := os.Stat(target)
 	if err != nil || !info.IsDir() {
 		return false
@@ -134,7 +146,7 @@ func leadsToCode(name string, isCode func(file string) bool) bool {
 		if err != nil {
 			return err
 		}
-		if isCode(path.Base(filepath.ToSlash(name))) || (!entry.IsDir() && !entry.Type().IsRegular()) {
+		if isCode(path.Base(filepath.ToSlash(name))) || (entry.Type()&fs.ModeSymlink != 0 && followLink(name, isCode, seen)) {
 			return fs.ErrExist
 		}
 		return nil

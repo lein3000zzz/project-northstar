@@ -1,0 +1,69 @@
+[[- if .Example -]]
+use std::error::Error;
+use std::fmt;
+
+use domain::{Task, TitleEmpty};
+
+/// What the application offers to the outside.
+pub trait TaskService: Send + Sync + 'static {
+    fn create(&self, title: &str) -> impl Future<Output = Result<Task, TaskError>> + Send;
+    /// Fails with [`TaskError::NotFound`] if there is no such task.
+    fn get(&self, id: &str) -> impl Future<Output = Result<Task, TaskError>> + Send;
+}
+
+/// What the application needs from storage.
+pub trait TaskRepository: Send + Sync + 'static {
+    fn save(&self, task: Task) -> impl Future<Output = Result<(), StorageError>> + Send;
+    fn find(&self, id: &str) -> impl Future<Output = Result<Option<Task>, StorageError>> + Send;
+}
+
+/// Why a use case failed.
+#[derive(Debug)]
+pub enum TaskError {
+    TitleEmpty(TitleEmpty),
+    NotFound,
+    Storage(StorageError),
+}
+
+impl fmt::Display for TaskError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TitleEmpty(error) => error.fmt(f),
+            Self::NotFound => f.write_str("task not found"),
+            Self::Storage(error) => error.fmt(f),
+        }
+    }
+}
+
+impl Error for TaskError {}
+
+impl From<TitleEmpty> for TaskError {
+    fn from(error: TitleEmpty) -> Self {
+        Self::TitleEmpty(error)
+    }
+}
+
+impl From<StorageError> for TaskError {
+    fn from(error: StorageError) -> Self {
+        Self::Storage(error)
+    }
+}
+
+/// Storage failed, for a reason that only its adapter understands.
+#[derive(Debug)]
+pub struct StorageError(Box<dyn Error + Send + Sync>);
+
+impl StorageError {
+    pub fn new(cause: impl Into<Box<dyn Error + Send + Sync>>) -> Self {
+        Self(cause.into())
+    }
+}
+
+impl fmt::Display for StorageError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "storage failed: {}", self.0)
+    }
+}
+
+impl Error for StorageError {}
+[[- end ]]

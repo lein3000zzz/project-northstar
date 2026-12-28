@@ -27,6 +27,8 @@ func request() scaffold.Request {
 
 func typeScript(r *scaffold.Request) { r.Language, r.Module = "typescript", "" }
 
+func rust(r *scaffold.Request) { r.Language, r.Module = "rust", "" }
+
 func generate(t *testing.T, req scaffold.Request) *scaffold.Project {
 	t.Helper()
 	b, err := bundle.Open(templates.FS)
@@ -51,6 +53,14 @@ func TestSnapshots(t *testing.T) {
 		"go-hexagonal-minimal": func(r *scaffold.Request) {
 			r.Guard, r.Example = manifest.GuardNone, false
 		},
+		"rust-hexagonal": func(r *scaffold.Request) {
+			rust(r)
+			r.AgentRules, r.Agents, r.Docker = true, scaffold.Agents(), true
+		},
+		"rust-hexagonal-minimal": func(r *scaffold.Request) {
+			rust(r)
+			r.Guard, r.Example = manifest.GuardNone, false
+		},
 		"typescript-hexagonal": func(r *scaffold.Request) {
 			typeScript(r)
 			r.AgentRules, r.Agents, r.Docker = true, scaffold.Agents(), true
@@ -68,8 +78,8 @@ func TestSnapshots(t *testing.T) {
 
 			var got strings.Builder
 			for _, file := range project.Paths() {
-				if file == "package-lock.json" {
-					continue // long, and written by npm
+				if file == "package-lock.json" || file == "Cargo.lock" {
+					continue // long, and written by npm or Cargo
 				}
 				got.WriteString("==> " + file + " <==\n" + string(project.Files[file]) + "\n")
 			}
@@ -146,8 +156,11 @@ func TestGenerateRejects(t *testing.T) {
 		{"vendor in module", func(r *scaffold.Request) { r.Module = "example.com/vendor/x" }, "special meaning"},
 		{"no module", func(r *scaffold.Request) { r.Module = "" }, "--module"},
 		{"bad module", func(r *scaffold.Request) { r.Module = "orders" }, "missing dot"},
-		{"unknown language", func(r *scaffold.Request) { r.Language = "cobol" }, "choose one of: go, typescript"},
+		{"unknown language", func(r *scaffold.Request) { r.Language = "cobol" }, "choose one of: go, rust, typescript"},
 		{"module for TypeScript", func(r *scaffold.Request) { r.Language = "typescript" }, "--module is not available"},
+		{"name that Cargo reserves", func(r *scaffold.Request) { rust(r); r.Name = "deps" }, "reserved by Cargo"},
+		{"name of a crate in use", func(r *scaffold.Request) { rust(r); r.Name = "axum" }, "crate it uses"},
+		{"name of an own crate", func(r *scaffold.Request) { rust(r); r.Name = "domain" }, "crate it uses"},
 		{"unknown architecture", func(r *scaffold.Request) { r.Architecture = "mud" }, "choose one of: hexagonal"},
 		{"unknown guard", func(r *scaffold.Request) { r.Guard = "strict" }, "none, lint, full"},
 		{"unknown option value", func(r *scaffold.Request) { r.Options = map[string]string{"http": "gin"} }, "fasthttp, nethttp"},
@@ -247,5 +260,24 @@ func TestGenerateRejectsBundleThatIgnoresTheRequest(t *testing.T) {
 	}
 	if _, err := scaffold.Generate(b, request()); err == nil || !strings.Contains(err.Error(), "does not match the request") {
 		t.Errorf("err = %v", err)
+	}
+}
+
+// Cargo refuses a lock file whose packages are not in order, wherever the
+// project's name belongs.
+func TestCargoLockIsSorted(t *testing.T) {
+	for _, name := range []string{"aardvark", "http-1", "serde-a", "zebra"} {
+		req := request()
+		rust(&req)
+		req.Name = name
+		var names []string
+		for line := range strings.Lines(string(generate(t, req).Files["Cargo.lock"])) {
+			if n, ok := strings.CutPrefix(line, "name = "); ok {
+				names = append(names, strings.Trim(n, "\"\n"))
+			}
+		}
+		if !slices.IsSorted(names) || !slices.Contains(names, name) {
+			t.Errorf("%s: packages are %v", name, names)
+		}
 	}
 }

@@ -1,0 +1,19 @@
+[package]
+name = "[[ .Name ]]"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+adapter-http.workspace = true
+[[- if .Example ]]
+adapter-memory.workspace = true
+app.workspace = true
+[[- end ]]
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -1,0 +1,45 @@
+[[- if ne .Guard "none" -]]
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable && rustup default stable
+      - run: make build
+      - run: make test
+
+  architecture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup update stable && rustup default stable && rustup component add clippy rustfmt
+      - run: make lint
+[[- if eq .Guard "full" ]]
+      - name: Install northstar
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download [[ if ne .Northstar "latest" ]][[ .Northstar ]] [[ end ]]--repo lein3000zzz/project-northstar \
+            --pattern '*_linux_amd64.tar.gz' --pattern checksums.txt
+          sha256sum --check --ignore-missing checksums.txt
+          mkdir northstar-bin
+          tar -xzf ./*_linux_amd64.tar.gz -C northstar-bin northstar
+          echo "$PWD/northstar-bin" >> "$GITHUB_PATH"
+      - run: make check
+[[- end ]]
+[[- end ]]
