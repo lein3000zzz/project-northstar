@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/lein3000zzz/project-northstar/internal/bundle"
 	"github.com/lein3000zzz/project-northstar/internal/manifest"
 	"github.com/lein3000zzz/project-northstar/internal/scaffold"
 )
@@ -84,9 +85,10 @@ func newInit(env environment) *cobra.Command {
 }
 
 func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags) error {
+	set := cmd.Flags().Changed
 	a := answers{
-		language: flags.language, architecture: flags.architecture, module: flags.module,
-		guard: manifest.Guard(flags.guard), options: map[string]string{}, agentRules: cmd.Flags().Changed("agents"),
+		name: flags.name, language: flags.language, architecture: flags.architecture, module: flags.module,
+		guard: flags.guard, options: map[string]string{}, agentRules: set("agents"),
 	}
 	if len(args) == 1 {
 		a.dir = args[0]
@@ -94,37 +96,46 @@ func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags
 	if flags.http != "" {
 		a.options["http"] = flags.http
 	}
+	pinned := strings.TrimPrefix(flags.templateVersion, "v")
+	if set("template-version") && pinned == "" {
+		return errors.New("--template-version is empty")
+	}
 	var err error
 	if a.agents, err = parseAgents(flags.agents, a.dir); err != nil {
 		return err
 	}
 	missing := a.missing()
-	ask := len(missing) > 0 && env.interactive && !flags.json
+	ask := len(missing) > 0 && env.asker != nil && !flags.json
 	if len(missing) > 0 && !ask {
 		return fmt.Errorf("missing %s", strings.Join(missing, " and "))
 	}
 	if !ask && a.dir == "" {
 		a.dir = "."
 	}
-	if a.dir != "" {
-		// Before any question or download.
-		if _, _, err := target(a.dir, flags.name); err != nil {
-			return err
-		}
-	}
 
-	b, note, err := loadTemplates(cmd.Context(), env.source, flags.templateVersion, flags.offline)
+	// Report bad flags before any download or question.
+	if err := a.check(); err != nil {
+		return err
+	}
+	if ask && !flags.offline {
+		_, _ = fmt.Fprintln(env.stderr, "Checking for newer templates...")
+	}
+	b, note, err := loadTemplates(cmd.Context(), env.source, pinned, flags.offline)
 	if err != nil {
 		return err
 	}
+	if note != "" {
+		_, _ = fmt.Fprintln(env.stderr, "note:", printable(note))
+	}
 	if ask {
-		err := prompter{in: env.stdin, out: env.stderr, accessible: env.accessible, isSet: cmd.Flags().Changed}.
-			ask(cmd.Context(), b.Catalog, &a)
-		if err != nil {
+		if err := a.checkCatalog(b.Catalog); err != nil {
+			return err
+		}
+		if err := a.complete(cmd.Context(), env.asker, b.Catalog, set); err != nil {
 			return err
 		}
 	}
-	abs, name, err := target(a.dir, flags.name)
+	abs, name, err := target(a.dir, a.name)
 	if err != nil {
 		return err
 	}
@@ -133,7 +144,7 @@ func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags
 		Module:       a.module,
 		Language:     a.language,
 		Architecture: a.architecture,
-		Guard:        a.guard,
+		Guard:        manifest.Guard(a.guard),
 		Options:      a.options,
 		AgentRules:   a.agentRules,
 		Agents:       a.agents,
@@ -142,12 +153,13 @@ func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags
 		Northstar:    pinnedVersion(buildVersion()),
 	}
 	project, err := scaffold.Generate(b, request)
-	if errors.Is(err, scaffold.ErrBundle) && flags.templateVersion == "" {
-		// Newer templates that turn out not to work must not stop anyone.
-		if builtIn, _, loadErr := loadTemplates(cmd.Context(), env.source, "", true); loadErr == nil {
+	if err != nil && pinned == "" && !flags.offline {
+		// If the built-in templates can do it, the newer ones are at fault, and
+		// that must not stop anyone.
+		if builtIn, _, loadErr := loadTemplates(cmd.Context(), env.source, "", true); loadErr == nil && builtIn.Catalog.Version != b.Catalog.Version {
 			if fallback, fallbackErr := scaffold.Generate(builtIn, request); fallbackErr == nil {
-				note = fmt.Sprintf("templates %s do not work with this version, using the built-in %s: %v",
-					b.Catalog.Version, builtIn.Catalog.Version, err)
+				_, _ = fmt.Fprintln(env.stderr, "note:", printable(fmt.Sprintf(
+					"templates %s do not work here, using the built-in %s: %v", b.Catalog.Version, builtIn.Catalog.Version, err)))
 				project, err = fallback, nil
 			}
 		}
@@ -155,8 +167,8 @@ func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags
 	if err != nil {
 		return err
 	}
-	if note != "" {
-		_, _ = fmt.Fprintln(env.stderr, "note:", note)
+	if cmd.Context().Err() != nil {
+		return errCancelled
 	}
 
 	result := initResult{
@@ -217,6 +229,49 @@ func (a answers) missing() []string {
 		flags = append(flags, "--module")
 	}
 	return flags
+}
+
+// check validates what was given without needing the templates.
+func (a answers) check() error {
+	if a.name != "" {
+		if err := scaffold.CheckName(a.name); err != nil {
+			return err
+		}
+	}
+	if a.module != "" && a.language == "go" {
+		if err := scaffold.CheckModule(a.module); err != nil {
+			return err
+		}
+	}
+	if err := scaffold.CheckGuard(a.guard); err != nil {
+		return err
+	}
+	if err := scaffold.CheckAgents(a.agents); err != nil {
+		return err
+	}
+	if a.dir != "" {
+		_, _, err := target(a.dir, a.name)
+		return err
+	}
+	return nil
+}
+
+// checkCatalog validates what was given against the templates.
+func (a answers) checkCatalog(catalog bundle.Catalog) error {
+	if a.language == "" {
+		return nil
+	}
+	lang, err := catalog.Language(a.language)
+	if err != nil {
+		return err
+	}
+	if a.architecture != "" {
+		if err := lang.CheckArchitecture(a.architecture); err != nil {
+			return err
+		}
+	}
+	_, err = lang.ResolveOptions(a.options)
+	return err
 }
 
 // target resolves the project's directory and name, and checks that both can

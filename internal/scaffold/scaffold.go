@@ -58,9 +58,6 @@ func (p *Project) Paths() []string { return slices.Sorted(maps.Keys(p.Files)) }
 
 const agentsFile = "AGENTS.md"
 
-// ErrBundle means the templates are at fault, not the request.
-var ErrBundle = errors.New("the templates cannot be used")
-
 var (
 	projectName = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
 	// reservedName matches names that mean something else as a directory or
@@ -93,6 +90,24 @@ func CheckModule(modulePath string) error {
 	return nil
 }
 
+// CheckGuard reports whether guard is a known level.
+func CheckGuard(guard string) error {
+	if !slices.Contains(manifest.Guards(), guard) {
+		return fmt.Errorf("unknown guard %q, choose one of: %s", guard, strings.Join(manifest.Guards(), ", "))
+	}
+	return nil
+}
+
+// CheckAgents reports whether every agent is known.
+func CheckAgents(agents []string) error {
+	for _, name := range agents {
+		if !slices.Contains(Agents(), name) {
+			return fmt.Errorf("unknown agent %q, choose from: %s", name, strings.Join(Agents(), ", "))
+		}
+	}
+	return nil
+}
+
 // Generate renders the requested project in memory.
 func Generate(b *bundle.Bundle, req Request) (*Project, error) {
 	if err := CheckName(req.Name); err != nil {
@@ -109,8 +124,11 @@ func Generate(b *bundle.Bundle, req Request) (*Project, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Contains(manifest.Guards(), string(req.Guard)) {
-		return nil, fmt.Errorf("unknown guard %q, choose one of: %s", req.Guard, strings.Join(manifest.Guards(), ", "))
+	if err := CheckGuard(string(req.Guard)); err != nil {
+		return nil, err
+	}
+	if err := CheckAgents(req.Agents); err != nil {
+		return nil, err
 	}
 	if req.Language == "go" {
 		if err := CheckModule(req.Module); err != nil {
@@ -132,22 +150,20 @@ func Generate(b *bundle.Bundle, req Request) (*Project, error) {
 		Northstar:    req.Northstar,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrBundle, err)
+		return nil, fmt.Errorf("templates %s: %w", b.Catalog.Version, err)
 	}
-	if err := applyAgents(files, req); err != nil {
-		return nil, err
-	}
+	applyAgents(files, req)
 	m, err := manifest.Parse(files[manifest.FileName])
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrBundle, err)
+		return nil, fmt.Errorf("templates %s: %w", b.Catalog.Version, err)
 	}
 	if m.Language != req.Language || m.Architecture != req.Architecture || m.Guard != req.Guard ||
 		!maps.Equal(m.Options, options) {
-		return nil, fmt.Errorf("%w: their manifest does not match the request", ErrBundle)
+		return nil, fmt.Errorf("templates %s: the manifest does not match the request", b.Catalog.Version)
 	}
 	guards, err := guard.Files(m)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrBundle, err)
+		return nil, fmt.Errorf("templates %s: %w", b.Catalog.Version, err)
 	}
 	maps.Copy(files, guards)
 	return &Project{Manifest: m, Files: files}, nil
@@ -155,12 +171,7 @@ func Generate(b *bundle.Bundle, req Request) (*Project, error) {
 
 // applyAgents drops the agent rules unless requested, and otherwise adds the
 // files that make each selected tool read them.
-func applyAgents(files map[string][]byte, req Request) error {
-	for _, name := range req.Agents {
-		if !slices.Contains(Agents(), name) {
-			return fmt.Errorf("unknown agent %q, choose from: %s", name, strings.Join(Agents(), ", "))
-		}
-	}
+func applyAgents(files map[string][]byte, req Request) {
 	for _, file := range slices.Collect(maps.Keys(files)) {
 		if path.Base(file) != agentsFile {
 			continue
@@ -177,7 +188,6 @@ func applyAgents(files map[string][]byte, req Request) error {
 	if req.AgentRules && slices.Contains(req.Agents, AgentGemini) {
 		files[".gemini/settings.json"] = []byte("{\n  \"context\": {\n    \"fileName\": [\"AGENTS.md\", \"GEMINI.md\"]\n  }\n}\n")
 	}
-	return nil
 }
 
 // CheckTarget reports whether a project can be written to dir: it must not

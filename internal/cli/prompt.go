@@ -3,51 +3,58 @@ package cli
 import (
 	"context"
 	"errors"
-	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
-
-	"charm.land/huh/v2"
+	"strings"
 
 	"github.com/lein3000zzz/project-northstar/internal/bundle"
 	"github.com/lein3000zzz/project-northstar/internal/manifest"
 	"github.com/lein3000zzz/project-northstar/internal/scaffold"
 )
 
-// answers are the choices init needs, from flags or prompts.
+// answers are the choices init needs, from flags or questions.
 type answers struct {
-	dir, language, architecture, module string
-	guard                               manifest.Guard
-	options                             map[string]string
-	agentRules                          bool
-	agents                              []string
+	dir, name, language, architecture, module string
+	guard                                     string
+	options                                   map[string]string
+	agentRules                                bool
+	agents                                    []string
 }
 
-// prompter asks for whatever the flags left open.
-type prompter struct {
-	in  io.Reader
-	out io.Writer
-	// accessible replaces the interactive forms with plain questions.
-	accessible bool
-	// isSet reports whether a flag was given, so it is not asked about.
-	isSet func(flag string) bool
-}
-
-func (p prompter) ask(ctx context.Context, catalog bundle.Catalog, a *answers) error {
-	var fields []huh.Field
+// complete asks for whatever the flags left open. isSet reports whether a flag
+// was given, so that it is not asked about.
+func (a *answers) complete(ctx context.Context, asker asker, catalog bundle.Catalog, isSet func(flag string) bool) error {
+	var questions []question
 	if a.dir == "" {
-		fields = append(fields, huh.NewInput().Title("Directory").Description("Its name becomes the project's name.").
-			Placeholder("orders").Value(&a.dir).Validate(p.checkDir))
+		questions = append(questions, question{
+			title: "Directory", help: "Its name becomes the project's name.", example: "orders", value: &a.dir,
+			validate: func(dir string) error {
+				if dir == "" {
+					return errors.New("a directory is needed, use . for the current one")
+				}
+				dir, err := expandHome(dir)
+				if err != nil {
+					return err
+				}
+				_, _, err = target(dir, a.name)
+				return err
+			},
+		})
 	}
 	if a.language == "" {
-		var choices []huh.Option[string]
+		q := question{title: "Language", value: &a.language}
 		for _, name := range slices.Sorted(maps.Keys(catalog.Languages)) {
-			choices = append(choices, huh.NewOption(catalog.Languages[name].Title, name))
+			q.choices = append(q.choices, choice{catalog.Languages[name].Title, name})
 		}
-		fields = append(fields, huh.NewSelect[string]().Title("Language").Options(choices...).Value(&a.language))
+		questions = append(questions, q)
 	}
-	if err := p.run(ctx, fields); err != nil {
+	if err := askAll(ctx, asker, questions); err != nil {
+		return err
+	}
+	var err error
+	if a.dir, err = expandHome(a.dir); err != nil {
 		return err
 	}
 
@@ -55,76 +62,81 @@ func (p prompter) ask(ctx context.Context, catalog bundle.Catalog, a *answers) e
 	if err != nil {
 		return err
 	}
-	fields = nil
+	questions = nil
 	if a.architecture == "" {
-		var choices []huh.Option[string]
+		q := question{title: "Architecture", value: &a.architecture}
 		for _, name := range slices.Sorted(maps.Keys(lang.Architectures)) {
-			choices = append(choices, huh.NewOption(name+": "+lang.Architectures[name], name))
+			q.choices = append(q.choices, choice{name + ": " + lang.Architectures[name], name})
 		}
-		fields = append(fields, huh.NewSelect[string]().Title("Architecture").Options(choices...).Value(&a.architecture))
+		questions = append(questions, q)
 	}
 	if a.language == "go" && a.module == "" {
-		fields = append(fields, huh.NewInput().Title("Go module path").Placeholder("github.com/you/orders").
-			Value(&a.module).Validate(scaffold.CheckModule))
+		questions = append(questions, question{
+			title: "Go module path", example: "github.com/you/orders", value: &a.module, validate: scaffold.CheckModule,
+		})
 	}
 	chosen := map[string]*string{}
 	for _, name := range slices.Sorted(maps.Keys(lang.Options)) {
-		if p.isSet(name) {
+		if isSet(name) {
 			continue
 		}
-		option := lang.Options[name]
-		value := option.Default
+		value := lang.Options[name].Default
 		chosen[name] = &value
-		fields = append(fields, huh.NewSelect[string]().Title(option.Title).Options(huh.NewOptions(option.Values...)...).Value(&value))
+		q := question{title: lang.Options[name].Title, value: &value}
+		for _, v := range lang.Options[name].Values {
+			q.choices = append(q.choices, choice{v, v})
+		}
+		questions = append(questions, q)
 	}
-	if !p.isSet("guard") {
-		fields = append(fields, huh.NewSelect[manifest.Guard]().Title("How strictly should the architecture be enforced?").Options(
-			huh.NewOption("full: lint rules, CI, and northstar check", manifest.GuardFull),
-			huh.NewOption("lint: lint rules and CI", manifest.GuardLint),
-			huh.NewOption("none: just the project", manifest.GuardNone),
-		).Value(&a.guard))
+	if !isSet("guard") {
+		questions = append(questions, question{
+			title: "How strictly should the architecture be enforced?", value: &a.guard,
+			choices: []choice{
+				{"full: lint rules, CI, and northstar check", string(manifest.GuardFull)},
+				{"lint: lint rules and CI", string(manifest.GuardLint)},
+				{"none: just the project", string(manifest.GuardNone)},
+			},
+		})
 	}
-	if !p.isSet("agents") {
-		fields = append(fields, huh.NewConfirm().Title("Add rules for coding agents?").
-			Description("AGENTS.md files that explain the architecture.").Value(&a.agentRules))
+	rules := "no"
+	if !isSet("agents") {
+		questions = append(questions, question{
+			title: "Add rules for coding agents?", help: "AGENTS.md files that explain the architecture.", value: &rules,
+			choices: []choice{{"No", "no"}, {"Yes", "yes"}},
+		})
 	}
-	if err := p.run(ctx, fields); err != nil {
+	if err := askAll(ctx, asker, questions); err != nil {
 		return err
 	}
 	for name, value := range chosen {
 		a.options[name] = *value
 	}
-	if a.agentRules && !p.isSet("agents") {
-		a.agents = scaffold.Agents()
+	if rules == "yes" {
+		a.agentRules, a.agents = true, scaffold.Agents()
 	}
 	return nil
 }
 
-func (p prompter) run(ctx context.Context, fields []huh.Field) error {
-	if len(fields) == 0 {
+func askAll(ctx context.Context, asker asker, questions []question) error {
+	if len(questions) == 0 {
 		return nil
 	}
-	err := huh.NewForm(huh.NewGroup(fields...)).WithInput(p.in).WithOutput(p.out).
-		WithAccessible(p.accessible).RunWithContext(ctx)
-	if errors.Is(err, huh.ErrUserAborted) {
-		return errors.New("cancelled, nothing was created")
-	}
-	return err
+	return asker.ask(ctx, questions)
 }
 
-// checkDir reports problems while they can still be fixed.
-func (p prompter) checkDir(dir string) error {
-	if dir == "" {
-		return errors.New("a directory is needed; use . for the current one")
+// expandHome does what a shell does with a leading "~", since no shell sees an
+// answer. Creating a directory of that name would be a trap.
+func expandHome(dir string) (string, error) {
+	if !strings.HasPrefix(dir, "~") {
+		return dir, nil
 	}
-	abs, err := filepath.Abs(dir)
+	rest := dir[1:]
+	if rest != "" && !os.IsPathSeparator(rest[0]) {
+		return "", errors.New("only ~/ is understood, write out the full path")
+	}
+	home, err := os.UserHomeDir()
 	if err != nil {
-		return err
+		return "", err
 	}
-	if !p.isSet("name") {
-		if err := scaffold.CheckName(filepath.Base(abs)); err != nil {
-			return err
-		}
-	}
-	return scaffold.CheckTarget(abs)
+	return filepath.Join(home, rest), nil
 }

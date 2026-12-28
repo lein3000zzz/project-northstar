@@ -4,10 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/lein3000zzz/project-northstar/internal/bundle"
 	"github.com/lein3000zzz/project-northstar/internal/fetch"
 	"github.com/lein3000zzz/project-northstar/templates"
+)
+
+// How long downloads may take in total. Newer templates are nice to have, a
+// pinned version is worth waiting for.
+const (
+	newestTimeout = 5 * time.Second
+	pinnedTimeout = 30 * time.Second
 )
 
 // loadTemplates returns the bundle to generate from.
@@ -28,14 +36,21 @@ func loadTemplates(ctx context.Context, source fetch.Source, pinned string, offl
 		return nil, "", fmt.Errorf("templates %s are not built in; only %s is available with --offline", pinned, version)
 	}
 
+	parent := ctx
+	limit := newestTimeout
+	if pinned != "" {
+		limit = pinnedTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	b, err = fetchTemplates(ctx, source, pinned, version)
 	switch {
 	case err == nil && b == nil:
 		return builtIn, "", nil
 	case err == nil:
 		return b, "", nil
-	case ctx.Err() != nil:
-		return nil, "", ctx.Err()
+	case parent.Err() != nil:
+		return nil, "", errCancelled
 	case pinned != "":
 		return nil, "", fmt.Errorf("get templates %s: %w", pinned, err)
 	default:

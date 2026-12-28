@@ -126,3 +126,9 @@ func TestPinnedVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestPrintable(t *testing.T) {
+	if got, want := printable("a\x1b]52;c;eA==\a\tb\nc"), "a\uFFFD]52;c;eA==\uFFFD\tb\nc"; got != want {
+		t.Errorf("printable = %q, want %q", got, want)
+	}
+}

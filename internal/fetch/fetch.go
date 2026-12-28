@@ -22,7 +22,6 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-	"time"
 
 	"golang.org/x/mod/semver"
 
@@ -114,7 +113,6 @@ func Default() Source {
 	source := Source{
 		URL: releases + strconv.Itoa(bundle.Schema),
 		Client: &http.Client{
-			Timeout: 15 * time.Second,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if req.URL.Scheme != "https" {
 					return errors.New("refusing a redirect to an unencrypted address")

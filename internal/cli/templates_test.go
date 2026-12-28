@@ -3,15 +3,19 @@ package cli
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"io/fs"
 	"net/http"
 	"path"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/lein3000zzz/project-northstar/internal/bundle"
 	"github.com/lein3000zzz/project-northstar/internal/fetch"
@@ -107,6 +111,15 @@ func TestInitTemplates(t *testing.T) {
 	corrupt.publish(t, "99.0.0", "", "")
 	corrupt["templates-99.0.0.zip"] = append(corrupt["templates-99.0.0.zip"], 0)
 
+	// Newer templates that dropped something the built-in ones can do.
+	narrower := published{}
+	narrower.publish(t, "99.0.0", "guard: [[ .Guard ]]", "guard: none")
+
+	mislabelled := published{}
+	mislabelled.publish(t, "98.0.0", "", "")
+	mislabelled[fetch.IndexFile] = bytes.ReplaceAll(mislabelled[fetch.IndexFile], []byte("98.0.0"), []byte("99.0.0"))
+	mislabelled["templates-99.0.0.zip"] = mislabelled["templates-98.0.0.zip"]
+
 	tests := []struct {
 		name   string
 		source published
@@ -122,7 +135,12 @@ func TestInitTemplates(t *testing.T) {
 		{"nothing newer", old, nil, 0, version, ""},
 		{"unreachable", nil, nil, 0, version, "note: could not get newer templates, using the built-in " + version},
 		{"wrong checksum", corrupt, nil, 0, version, "does not match its checksum"},
-		{"made for a later version", future, nil, 0, version, "do not work with this version, using the built-in " + version},
+		{"made for a later version", future, nil, 0, version, "do not work here, using the built-in " + version},
+		{"cannot do what was asked", narrower, nil, 0, version, "do not work here, using the built-in " + version},
+		{"published under a wrong version", mislabelled, nil, 0, version, "it was published as 99.0.0"},
+		{"pinned with a v", good, []string{"--template-version=v0.0.1"}, 0, "0.0.1", ""},
+		{"empty pin", good, []string{"--template-version="}, exitError, "", "--template-version is empty"},
+		{"user error with a note", nil, []string{"--http=gin"}, exitError, "", "note: could not get newer templates"},
 		{"pinned and unknown", good, []string{"--template-version=5.0.0"}, exitError, "", "no such template version"},
 		{"pinned and unreachable", nil, []string{"--template-version=5.0.0"}, exitError, "", "404 Not Found"},
 		{"pinned and wrong checksum", corrupt, []string{"--template-version=99.0.0"}, exitError, "", "does not match its checksum"},
@@ -150,4 +168,35 @@ func TestInitTemplates(t *testing.T) {
 			}
 		})
 	}
+}
+
+// hangs never answers.
+type hangs struct{}
+
+func (hangs) RoundTrip(req *http.Request) (*http.Response, error) {
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+func TestCancelDuringDownload(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	time.AfterFunc(20*time.Millisecond, cancel)
+	source := fetch.Source{URL: "https://templates.invalid", Client: &http.Client{Transport: hangs{}}}
+	if _, _, err := loadTemplates(ctx, source, "", false); !errors.Is(err, errCancelled) {
+		t.Errorf("err = %v, want %v", err, errCancelled)
+	}
+}
+
+func TestSlowNetworkDoesNotBlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := fetch.Source{URL: "https://templates.invalid", Client: &http.Client{Transport: hangs{}}}
+		start := time.Now()
+		b, note, err := loadTemplates(t.Context(), source, "", false)
+		if err != nil || b == nil || note == "" {
+			t.Errorf("bundle %v, note %q, err %v", b, note, err)
+		}
+		if waited := time.Since(start); waited != newestTimeout {
+			t.Errorf("waited %s, want %s", waited, newestTimeout)
+		}
+	})
 }
