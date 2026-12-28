@@ -45,6 +45,8 @@ func TestOpenRejects(t *testing.T) {
 		{"newer schema", "schema: 1", "schema: 2\nnew_field: x", "uses schema 2"},
 		{"bad version", "1.0.0", "next", "not of the form"},
 		{"default outside values", "default: a", "default: c", "not one of its values"},
+		{"control characters", "title: Go", `title: "\e]52;c;eA==\a"`, "cannot be printed"},
+		{"control characters in a name", "values: [a, b]", `values: [a, "b\e"]`, "not a valid name"},
 		{"unknown field", "title: Go", "titel: Go", "field titel not found"},
 	}
 	for _, tt := range tests {
@@ -92,13 +94,19 @@ func TestRenderRejects(t *testing.T) {
 		{"git configuration in capitals", "go/hexagonal/sub/.GIT/config.tmpl", "x", "is not allowed"},
 		{"trailing dot", "go/hexagonal/.git./config.tmpl", "x", "is not allowed"},
 		{"backslash", `go/hexagonal/.git\config.tmpl`, "x", "output path"},
-		{"huge file", "go/hexagonal/x.tmpl", `[[ printf "%2000000s" "" ]]`, "larger than"},
+		{"huge file", "go/hexagonal/x.tmpl", strings.Repeat("x", 2<<20), "larger than"},
+		{"huge output", "go/hexagonal/x.tmpl", strings.Repeat("[[ .Module ]]", 1000), "larger than"},
+		{"bare git repository", "go/hexagonal/docs/HEAD.tmpl", "x", "is not allowed"},
+		{"loop", "go/hexagonal/x.tmpl", "[[ range 9 ]]x[[ end ]]", "only use values and conditions"},
+		{"loop in a condition", "go/hexagonal/x.tmpl", "[[ if .Name ]][[ else ]][[ range 9 ]]x[[ end ]][[ end ]]", "only use values and conditions"},
+		{"nested template", "go/hexagonal/x.tmpl", `[[ define "a" ]]x[[ end ]]`, "may not define others"},
+		{"built text", "go/hexagonal/x.tmpl", `[[ $x := print .Name .Name ]][[ $x ]]`, "print is not available"},
 		{"broken template", "go/hexagonal/x.tmpl", "[[ if ]]", "missing value"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			b := open(t, map[string]string{tt.file: tt.content})
-			data := bundle.Data{Name: "orders", Architecture: "hexagonal", Options: map[string]string{}}
+			data := bundle.Data{Name: "orders", Architecture: "hexagonal", Options: map[string]string{}, Module: strings.Repeat("m", 2000)}
 			if _, err := b.Render("go", data); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("err = %v, want it to contain %q", err, tt.want)
 			}
@@ -140,9 +148,16 @@ func TestRenderRejectsSymlink(t *testing.T) {
 func TestRenderLimitsTotalSize(t *testing.T) {
 	files := map[string]string{}
 	for i := range 20 {
-		files[fmt.Sprintf("go/hexagonal/%d.tmpl", i)] = `[[ printf "%1000000s" "x" ]]`
+		files[fmt.Sprintf("go/hexagonal/%d.tmpl", i)] = strings.Repeat("x", 1_000_000)
 	}
 	if _, err := open(t, files).Render("go", bundle.Data{Architecture: "hexagonal"}); err == nil || !strings.Contains(err.Error(), "produce more than") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestRenderRejectsNamesThatDifferInCase(t *testing.T) {
+	b := open(t, map[string]string{"go/hexagonal/README.md.tmpl": "x", "go/hexagonal/readme.md.tmpl": "y"})
+	if _, err := b.Render("go", bundle.Data{Architecture: "hexagonal"}); err == nil || !strings.Contains(err.Error(), "differ only in case") {
 		t.Errorf("err = %v", err)
 	}
 }

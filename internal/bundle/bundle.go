@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"path"
@@ -17,6 +18,8 @@ import (
 	"slices"
 	"strings"
 	"text/template"
+	"text/template/parse"
+	"unicode"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -38,6 +41,7 @@ const (
 
 var (
 	bundleVersion = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	catalogName   = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	pathElement   = regexp.MustCompile(`^[A-Za-z0-9._-]*[A-Za-z0-9_-]$`)
 )
 
@@ -85,7 +89,7 @@ type Bundle struct {
 
 // Open reads and validates the bundle rooted at files.
 func Open(files fs.FS) (*Bundle, error) {
-	raw, err := fs.ReadFile(files, catalogFile)
+	raw, err := readFile(files, catalogFile)
 	if err != nil {
 		return nil, fmt.Errorf("open template bundle: %w", err)
 	}
@@ -120,6 +124,9 @@ func (c Catalog) validate() error {
 		return errors.New("no languages")
 	}
 	for name, lang := range c.Languages {
+		if err := checkNames(name, lang); err != nil {
+			return err
+		}
 		if len(lang.Architectures) == 0 {
 			return fmt.Errorf("language %s has no architectures", name)
 		}
@@ -127,6 +134,29 @@ func (c Catalog) validate() error {
 			if !slices.Contains(spec.Values, spec.Default) {
 				return fmt.Errorf("language %s: the default of option %s is not one of its values", name, option)
 			}
+		}
+	}
+	return nil
+}
+
+// checkNames keeps text that ends up in a terminal free of surprises.
+func checkNames(name string, lang Language) error {
+	names := []string{name}
+	texts := []string{lang.Title}
+	for architecture, summary := range lang.Architectures {
+		names, texts = append(names, architecture), append(texts, summary)
+	}
+	for option, spec := range lang.Options {
+		names, texts = append(append(names, option), spec.Values...), append(texts, spec.Title)
+	}
+	for _, n := range names {
+		if !catalogName.MatchString(n) {
+			return fmt.Errorf("%q is not a valid name", n)
+		}
+	}
+	for _, text := range texts {
+		if strings.ContainsFunc(text, func(r rune) bool { return !unicode.IsPrint(r) }) {
+			return fmt.Errorf("%q contains characters that cannot be printed", text)
 		}
 	}
 	return nil
@@ -212,6 +242,14 @@ func (b *Bundle) Render(language string, data Data) (map[string][]byte, error) {
 			return nil, fmt.Errorf("render templates: %w", err)
 		}
 	}
+	seen := map[string]string{}
+	for file := range out {
+		// These would be one file on macOS and Windows.
+		if other, clash := seen[strings.ToLower(file)]; clash {
+			return nil, fmt.Errorf("render templates: %s and %s differ only in case", file, other)
+		}
+		seen[strings.ToLower(file)] = file
+	}
 	return out, nil
 }
 
@@ -224,13 +262,21 @@ func (b *Bundle) renderFile(root, file string, data Data) (string, []byte, error
 	if err := checkOutputPath(target); err != nil {
 		return "", nil, fmt.Errorf("%s: %w", file, err)
 	}
-	raw, err := fs.ReadFile(b.files, file)
+	raw, err := readFile(b.files, file)
 	if err != nil {
 		return "", nil, err
 	}
-	tmpl, err := template.New(file).Delims("[[", "]]").Option("missingkey=error").Parse(string(raw))
+	tmpl, err := template.New(file).Delims("[[", "]]").Option("missingkey=error").Funcs(withoutText).Parse(string(raw))
 	if err != nil {
 		return "", nil, err
+	}
+	if len(tmpl.Templates()) > 1 {
+		return "", nil, fmt.Errorf("%s: templates may not define others", file)
+	}
+	if tmpl.Tree != nil {
+		if err := checkNodes(tmpl.Root); err != nil {
+			return "", nil, fmt.Errorf("%s: %w", file, err)
+		}
 	}
 	var buf bytes.Buffer
 	if err := tmpl.Execute(&limitedWriter{buf: &buf, left: maxFileBytes}, data); err != nil {
@@ -239,15 +285,64 @@ func (b *Bundle) renderFile(root, file string, data Data) (string, []byte, error
 	return target, buf.Bytes(), nil
 }
 
+// withoutText disables the functions that build text, which could be used to
+// double a value until memory runs out.
+var withoutText = func() template.FuncMap {
+	funcs := template.FuncMap{}
+	for _, name := range []string{"html", "js", "print", "printf", "println", "urlquery"} {
+		funcs[name] = func(...any) (string, error) { return "", fmt.Errorf("%s is not available in templates", name) }
+	}
+	return funcs
+}()
+
+// checkNodes allows only text, values, and conditions. Without loops and
+// calls to other templates, rendering takes time in proportion to the
+// template's size.
+func checkNodes(node parse.Node) error {
+	switch n := node.(type) {
+	case nil, *parse.TextNode, *parse.ActionNode, *parse.CommentNode:
+		return nil
+	case *parse.ListNode:
+		if n == nil {
+			return nil
+		}
+		for _, child := range n.Nodes {
+			if err := checkNodes(child); err != nil {
+				return err
+			}
+		}
+		return nil
+	case *parse.IfNode:
+		return errors.Join(checkNodes(n.List), checkNodes(n.ElseList))
+	default:
+		return fmt.Errorf("templates may only use values and conditions, not %s", node)
+	}
+}
+
+// readFile reads a file of limited size. Archives can claim one size and
+// deliver another.
+func readFile(files fs.FS, name string) (data []byte, err error) {
+	f, err := files.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	data, err = io.ReadAll(io.LimitReader(f, maxFileBytes+1))
+	if err == nil && len(data) > maxFileBytes {
+		err = fmt.Errorf("%s is larger than %d bytes", name, maxFileBytes)
+	}
+	return data, err
+}
+
 // checkOutputPath accepts paths that mean the same plain file on every
-// platform. Anything inside .git is refused because git runs commands that its
-// configuration names.
+// platform. Git runs commands named in a repository's configuration, so nothing
+// may look like one: not .git, and not HEAD, which every bare repository has.
 func checkOutputPath(target string) error {
 	if !fs.ValidPath(target) || !filepath.IsLocal(filepath.FromSlash(target)) {
 		return fmt.Errorf("output path %q is not inside the project", target)
 	}
 	for element := range strings.SplitSeq(target, "/") {
-		if !pathElement.MatchString(element) || strings.EqualFold(element, ".git") {
+		if !pathElement.MatchString(element) || strings.EqualFold(element, ".git") || strings.EqualFold(element, "HEAD") {
 			return fmt.Errorf("output path %q is not allowed", target)
 		}
 	}

@@ -22,7 +22,7 @@ func TestRun(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if code := Run(tt.args, &stdout, &stderr); code != tt.code {
+			if code := testEnvironment(&stdout, &stderr).run(tt.args); code != tt.code {
 				t.Errorf("exit code = %d, want %d", code, tt.code)
 			}
 			checkOutput(t, "stdout", stdout.String(), tt.wantStdout)
@@ -37,7 +37,7 @@ func TestLinkedVersion(t *testing.T) {
 	version = "v1.2.3"
 
 	var stdout, stderr bytes.Buffer
-	if code := Run([]string{"--version"}, &stdout, &stderr); code != 0 {
+	if code := testEnvironment(&stdout, &stderr).run([]string{"--version"}); code != 0 {
 		t.Fatalf("exit code = %d, stderr = %q", code, stderr.String())
 	}
 	if got, want := stdout.String(), "northstar version v1.2.3\n"; got != want {

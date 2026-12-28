@@ -17,7 +17,6 @@ import (
 	"github.com/lein3000zzz/project-northstar/internal/bundle"
 	"github.com/lein3000zzz/project-northstar/internal/manifest"
 	"github.com/lein3000zzz/project-northstar/internal/scaffold"
-	"github.com/lein3000zzz/project-northstar/templates"
 )
 
 const allAgents = "all"
@@ -28,6 +27,9 @@ type initFlags struct {
 	agents                   []string
 	noExample, docker, noGit bool
 	dryRun, json             bool
+
+	offline         bool
+	templateVersion string
 }
 
 // initResult is what init reports with --json.
@@ -44,18 +46,21 @@ type initResult struct {
 	Files        []string          `json:"files"`
 }
 
-func newInit() *cobra.Command {
+func newInit(env environment) *cobra.Command {
 	var flags initFlags
 	cmd := &cobra.Command{
 		Use:   "init [directory]",
 		Short: "Create a project",
 		Long: "Create a project in a new or empty directory, the current one by default.\n\n" +
-			"The project builds and passes its own checks right away.",
+			"The project builds and passes its own checks right away. In a terminal, init asks\n" +
+			"for the language, architecture, or module path if you leave one out.\n\n" +
+			"It uses the newest published templates that this version understands, or the\n" +
+			"built-in ones if there are none or they cannot be reached.",
 		Example: "  northstar init orders --lang go --arch hexagonal --module github.com/you/orders\n" +
 			"  northstar init orders --lang go --arch hexagonal --module github.com/you/orders --agents",
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runInit(cmd, args, flags)
+			return runInit(cmd, env, args, flags)
 		},
 	}
 	f := cmd.Flags()
@@ -72,77 +77,98 @@ func newInit() *cobra.Command {
 	f.BoolVar(&flags.noExample, "no-example", false, "leave out the example feature")
 	f.BoolVar(&flags.docker, "docker", false, "add a Dockerfile")
 	f.BoolVar(&flags.noGit, "no-git", false, "do not create a git repository")
+	f.BoolVar(&flags.offline, "offline", false, "use the built-in templates")
+	f.StringVar(&flags.templateVersion, "template-version", "", "use exactly this version of the templates")
 	f.BoolVar(&flags.dryRun, "dry-run", false, "list the files without writing them")
 	f.BoolVar(&flags.json, "json", false, "print the result as JSON")
 	return cmd
 }
 
-func runInit(cmd *cobra.Command, args []string, flags initFlags) error {
-	dir := "."
+func runInit(cmd *cobra.Command, env environment, args []string, flags initFlags) error {
+	set := cmd.Flags().Changed
+	a := answers{
+		name: flags.name, language: flags.language, architecture: flags.architecture, module: flags.module,
+		guard: flags.guard, options: map[string]string{}, agentRules: set("agents"),
+	}
 	if len(args) == 1 {
-		dir = args[0]
+		a.dir = args[0]
 	}
-	agentRules := cmd.Flags().Changed("agents")
-	agents := flags.agents
-	if slices.Contains(agents, allAgents) {
-		for name := range strings.SplitSeq(dir, ",") {
-			// "--agents claude" parses as a bare --agents and a directory.
-			if slices.Contains(scaffold.Agents(), name) {
-				return fmt.Errorf("use --agents=%s, with an equals sign (or ./%s if that is the directory)", dir, dir)
-			}
-		}
-		if len(agents) > 1 {
-			return errors.New("--agents=all already covers every agent, do not combine it with others")
-		}
-		agents = scaffold.Agents()
+	if flags.http != "" {
+		a.options["http"] = flags.http
 	}
-
-	var missing []string
-	if flags.language == "" {
-		missing = append(missing, "--lang")
+	pinned := strings.TrimPrefix(flags.templateVersion, "v")
+	if set("template-version") && pinned == "" {
+		return errors.New("--template-version is empty")
 	}
-	if flags.architecture == "" {
-		missing = append(missing, "--arch")
+	var err error
+	if a.agents, err = parseAgents(flags.agents, a.dir); err != nil {
+		return err
 	}
-	if len(missing) > 0 {
+	missing := a.missing()
+	ask := len(missing) > 0 && env.asker != nil && !flags.json
+	if len(missing) > 0 && !ask {
 		return fmt.Errorf("missing %s", strings.Join(missing, " and "))
 	}
+	if !ask && a.dir == "" {
+		a.dir = "."
+	}
 
-	abs, err := filepath.Abs(dir)
+	// Report bad flags before any download or question.
+	if err := a.check(); err != nil {
+		return err
+	}
+	if ask && !flags.offline {
+		_, _ = fmt.Fprintln(env.stderr, "Checking for newer templates...")
+	}
+	b, note, err := loadTemplates(cmd.Context(), env.source, pinned, flags.offline)
 	if err != nil {
 		return err
 	}
-	name := flags.name
-	if name == "" {
-		name = filepath.Base(abs)
-		if err := scaffold.CheckName(name); err != nil {
-			return fmt.Errorf("%w (set one with --name)", err)
+	if note != "" {
+		_, _ = fmt.Fprintln(env.stderr, "note:", printable(note))
+	}
+	if ask {
+		if err := a.checkCatalog(b.Catalog); err != nil {
+			return err
+		}
+		if err := a.complete(cmd.Context(), env.asker, b.Catalog, set); err != nil {
+			return err
 		}
 	}
-	options := map[string]string{}
-	if flags.http != "" {
-		options["http"] = flags.http
-	}
-
-	b, err := bundle.Open(templates.FS)
+	abs, name, err := target(a.dir, a.name)
 	if err != nil {
 		return err
 	}
-	project, err := scaffold.Generate(b, scaffold.Request{
+	request := scaffold.Request{
 		Name:         name,
-		Module:       flags.module,
-		Language:     flags.language,
-		Architecture: flags.architecture,
-		Guard:        manifest.Guard(flags.guard),
-		Options:      options,
-		AgentRules:   agentRules,
-		Agents:       agents,
+		Module:       a.module,
+		Language:     a.language,
+		Architecture: a.architecture,
+		Guard:        manifest.Guard(a.guard),
+		Options:      a.options,
+		AgentRules:   a.agentRules,
+		Agents:       a.agents,
 		Example:      !flags.noExample,
 		Docker:       flags.docker,
 		Northstar:    pinnedVersion(buildVersion()),
-	})
+	}
+	project, err := scaffold.Generate(b, request)
+	if err != nil && pinned == "" && !flags.offline {
+		// If the built-in templates can do it, the newer ones are at fault, and
+		// that must not stop anyone.
+		if builtIn, _, loadErr := loadTemplates(cmd.Context(), env.source, "", true); loadErr == nil && builtIn.Catalog.Version != b.Catalog.Version {
+			if fallback, fallbackErr := scaffold.Generate(builtIn, request); fallbackErr == nil {
+				_, _ = fmt.Fprintln(env.stderr, "note:", printable(fmt.Sprintf(
+					"templates %s do not work here, using the built-in %s: %v", b.Catalog.Version, builtIn.Catalog.Version, err)))
+				project, err = fallback, nil
+			}
+		}
+	}
 	if err != nil {
 		return err
+	}
+	if cmd.Context().Err() != nil {
+		return errCancelled
 	}
 
 	result := initResult{
@@ -157,10 +183,7 @@ func runInit(cmd *cobra.Command, args []string, flags initFlags) error {
 		Files:        project.Paths(),
 	}
 	if flags.dryRun {
-		if err := scaffold.CheckTarget(abs); err != nil {
-			return err
-		}
-		return report(cmd.OutOrStdout(), result, flags.json, dir)
+		return report(env.stdout, result, flags.json, a.dir)
 	}
 	if err := project.Write(abs); err != nil {
 		return err
@@ -169,10 +192,102 @@ func runInit(cmd *cobra.Command, args []string, flags initFlags) error {
 		result.Git, err = gitInit(cmd, abs)
 		if err != nil {
 			// The project itself is complete, so this is not a failure.
-			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "warning: no git repository was created:", err)
+			_, _ = fmt.Fprintln(env.stderr, "warning: no git repository was created:", err)
 		}
 	}
-	return report(cmd.OutOrStdout(), result, flags.json, dir)
+	return report(env.stdout, result, flags.json, a.dir)
+}
+
+// parseAgents expands "all" and catches a mistake that would otherwise create a
+// directory named after an agent.
+func parseAgents(agents []string, dir string) ([]string, error) {
+	if !slices.Contains(agents, allAgents) {
+		return agents, nil
+	}
+	for name := range strings.SplitSeq(dir, ",") {
+		// "--agents claude" parses as a bare --agents and a directory.
+		if slices.Contains(scaffold.Agents(), name) {
+			return nil, fmt.Errorf("use --agents=%s, with an equals sign (or ./%s if that is the directory)", dir, dir)
+		}
+	}
+	if len(agents) > 1 {
+		return nil, errors.New("--agents=all already covers every agent, do not combine it with others")
+	}
+	return scaffold.Agents(), nil
+}
+
+// missing lists the flags for required values that have no default.
+func (a answers) missing() []string {
+	var flags []string
+	if a.language == "" {
+		flags = append(flags, "--lang")
+	}
+	if a.architecture == "" {
+		flags = append(flags, "--arch")
+	}
+	if a.module == "" && (a.language == "" || a.language == "go") {
+		flags = append(flags, "--module")
+	}
+	return flags
+}
+
+// check validates what was given without needing the templates.
+func (a answers) check() error {
+	if a.name != "" {
+		if err := scaffold.CheckName(a.name); err != nil {
+			return err
+		}
+	}
+	if a.module != "" && a.language == "go" {
+		if err := scaffold.CheckModule(a.module); err != nil {
+			return err
+		}
+	}
+	if err := scaffold.CheckGuard(a.guard); err != nil {
+		return err
+	}
+	if err := scaffold.CheckAgents(a.agents); err != nil {
+		return err
+	}
+	if a.dir != "" {
+		_, _, err := target(a.dir, a.name)
+		return err
+	}
+	return nil
+}
+
+// checkCatalog validates what was given against the templates.
+func (a answers) checkCatalog(catalog bundle.Catalog) error {
+	if a.language == "" {
+		return nil
+	}
+	lang, err := catalog.Language(a.language)
+	if err != nil {
+		return err
+	}
+	if a.architecture != "" {
+		if err := lang.CheckArchitecture(a.architecture); err != nil {
+			return err
+		}
+	}
+	_, err = lang.ResolveOptions(a.options)
+	return err
+}
+
+// target resolves the project's directory and name, and checks that both can
+// be used.
+func target(dir, name string) (abs, projectName string, err error) {
+	abs, err = filepath.Abs(dir)
+	if err != nil {
+		return "", "", err
+	}
+	if name == "" {
+		name = filepath.Base(abs)
+		if err := scaffold.CheckName(name); err != nil {
+			return "", "", fmt.Errorf("%w (set one with --name)", err)
+		}
+	}
+	return abs, name, scaffold.CheckTarget(abs)
 }
 
 func report(w io.Writer, result initResult, asJSON bool, dir string) error {

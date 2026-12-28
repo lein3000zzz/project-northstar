@@ -12,6 +12,24 @@ cd orders
 northstar check   # does the code still follow the architecture?
 ```
 
+Leave out the language, architecture, or module path in a terminal and `init`
+asks for them. In scripts, everything is a flag, and `--json` and `--dry-run`
+help with automation. Set `ACCESSIBLE=1` for plain questions that work with
+screen readers.
+
+### Templates
+
+`init` uses the newest published templates that your version understands, so new
+projects improve without an update. If they cannot be reached it says so and uses
+the ones built into the binary. Downloads are verified against a checksum, and
+templates can only produce files: they cannot run anything.
+
+- `--offline` uses the built-in templates and never touches the network.
+- `--template-version 0.1.0` uses exactly that version, or fails. A project's
+  version is recorded in its `northstar.yaml`.
+
+### Rules
+
 The rules live in the project's `northstar.yaml`. After changing them, run
 `northstar sync` to update the linter configuration generated from them.
 
