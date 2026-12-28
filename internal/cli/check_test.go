@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -116,4 +118,25 @@ func TestSync(t *testing.T) {
 	step("guard off", strings.Replace(string(original), "guard: full", "guard: none", 1), exitError, "Removed .northstar/go-arch-lint.yml")
 	step("guard on again", string(original), exitViolations, "Updated .northstar/go-arch-lint.yml")
 	step("restored", "", exitOK, "Already up to date.")
+}
+
+type fullDisk struct{}
+
+func (fullDisk) Write([]byte) (int, error) { return 0, errors.New("disk full") }
+
+func TestCheckReportsLostOutput(t *testing.T) {
+	dir := newProject(t)
+	breakRule(t, dir)
+	var stderr bytes.Buffer
+	if code := testEnvironment(fullDisk{}, &stderr).run([]string{"check", dir}); code != exitError || !strings.Contains(stderr.String(), "disk full") {
+		t.Errorf("exit code %d, stderr %q", code, stderr.String())
+	}
+}
+
+func TestVisible(t *testing.T) {
+	for in, want := range map[string]string{"a b/ü.go": "a b/ü.go", "a\x01b.go": `"a\x01b.go"`, "g\u202eh.go": `"g\u202eh.go"`} {
+		if got := visible(in); got != want {
+			t.Errorf("visible(%q) = %s, want %s", in, got, want)
+		}
+	}
 }

@@ -17,6 +17,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/lein3000zzz/lein3000-ui-cli-go/lein"
+
 	"github.com/lein3000zzz/project-northstar/internal/bundle"
 	"github.com/lein3000zzz/project-northstar/internal/fetch"
 	"github.com/lein3000zzz/project-northstar/templates"
@@ -133,14 +135,14 @@ func TestInitTemplates(t *testing.T) {
 		{"pinned to the built-in version", nil, []string{"--template-version=" + version}, 0, version, ""},
 		{"offline", good, []string{"--offline"}, 0, version, ""},
 		{"nothing newer", old, nil, 0, version, ""},
-		{"unreachable", nil, nil, 0, version, "note: could not get newer templates, using the built-in " + version},
+		{"unreachable", nil, nil, 0, version, "Using the built-in templates " + version},
 		{"wrong checksum", corrupt, nil, 0, version, "does not match its checksum"},
-		{"made for a later version", future, nil, 0, version, "do not work here, using the built-in " + version},
-		{"cannot do what was asked", narrower, nil, 0, version, "do not work here, using the built-in " + version},
+		{"made for a later version", future, nil, 0, version, "do not work here"},
+		{"cannot do what was asked", narrower, nil, 0, version, "do not work here"},
 		{"published under a wrong version", mislabelled, nil, 0, version, "it was published as 99.0.0"},
 		{"pinned with a v", good, []string{"--template-version=v0.0.1"}, 0, "0.0.1", ""},
 		{"empty pin", good, []string{"--template-version="}, exitError, "", "--template-version is empty"},
-		{"user error with a note", nil, []string{"--http=gin"}, exitError, "", "note: could not get newer templates"},
+		{"user error with a note", nil, []string{"--http=gin"}, exitError, "", "Could not get newer ones"},
 		{"pinned and unknown", good, []string{"--template-version=5.0.0"}, exitError, "", "no such template version"},
 		{"pinned and unreachable", nil, []string{"--template-version=5.0.0"}, exitError, "", "404 Not Found"},
 		{"pinned and wrong checksum", corrupt, []string{"--template-version=99.0.0"}, exitError, "", "does not match its checksum"},
@@ -182,8 +184,8 @@ func TestCancelDuringDownload(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	time.AfterFunc(20*time.Millisecond, cancel)
 	source := fetch.Source{URL: "https://templates.invalid", Client: &http.Client{Transport: hangs{}}}
-	if _, _, err := loadTemplates(ctx, source, "", false); !errors.Is(err, errCancelled) {
-		t.Errorf("err = %v, want %v", err, errCancelled)
+	if _, _, err := loadTemplates(ctx, source, "", false); !errors.Is(err, lein.ErrCancelled) {
+		t.Errorf("err = %v, want %v", err, lein.ErrCancelled)
 	}
 }
 
@@ -191,9 +193,9 @@ func TestSlowNetworkDoesNotBlock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		source := fetch.Source{URL: "https://templates.invalid", Client: &http.Client{Transport: hangs{}}}
 		start := time.Now()
-		b, note, err := loadTemplates(t.Context(), source, "", false)
-		if err != nil || b == nil || note == "" {
-			t.Errorf("bundle %v, note %q, err %v", b, note, err)
+		b, reason, err := loadTemplates(t.Context(), source, "", false)
+		if err != nil || b == nil || reason == nil {
+			t.Errorf("bundle %v, reason %v, err %v", b, reason, err)
 		}
 		if waited := time.Since(start); waited != newestTimeout {
 			t.Errorf("waited %s, want %s", waited, newestTimeout)
