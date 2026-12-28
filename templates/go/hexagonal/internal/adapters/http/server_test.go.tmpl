@@ -32,17 +32,22 @@ import (
 type fakeTasks struct{}
 
 func (fakeTasks) Create(_ context.Context, title string) (domain.Task, error) {
-	if title == "break" {
+	switch title {
+	case "break":
 		return domain.Task{}, errors.New("secret detail")
+[[- if eq .Options.http "fasthttp" ]]
+	case "panic":
+		panic("secret detail")
+[[- end ]]
 	}
 	return domain.NewTask("1", title)
 }
 
 func (fakeTasks) Get(_ context.Context, id string) (domain.Task, error) {
-	if id != "1" {
+	if id != "1" && id != "a b" {
 		return domain.Task{}, domain.ErrTaskNotFound
 	}
-	return domain.Task{ID: "1", Title: "Write docs"}, nil
+	return domain.Task{ID: id, Title: "Write docs"}, nil
 }
 [[- end ]]
 
@@ -58,8 +63,13 @@ func TestRoutes(t *testing.T) {
 		{"create", "POST", "/tasks", `{"title":"Write docs"}`, 201, `{"id":"1","title":"Write docs"}` + "\n"},
 		{"create without title", "POST", "/tasks", `{}`, 400, `{"error":"task title is empty"}` + "\n"},
 		{"create with bad JSON", "POST", "/tasks", `{`, 400, `{"error":"body is not valid JSON"}` + "\n"},
+		{"create with trailing data", "POST", "/tasks", `{"title":"a"} b`, 400, `{"error":"body is not valid JSON"}` + "\n"},
+[[- if eq .Options.http "fasthttp" ]]
+		{"create panics", "POST", "/tasks", `{"title":"panic"}`, 500, `{"error":"internal error"}` + "\n"},
+[[- end ]]
 		{"create fails", "POST", "/tasks", `{"title":"break"}`, 500, `{"error":"internal error"}` + "\n"},
 		{"get", "GET", "/tasks/1", "", 200, `{"id":"1","title":"Write docs"}` + "\n"},
+		{"get with encoded ID", "GET", "/tasks/a%20b", "", 200, `{"id":"a b","title":"Write docs"}` + "\n"},
 		{"get missing", "GET", "/tasks/2", "", 404, `{"error":"task not found"}` + "\n"},
 [[- end ]]
 	}

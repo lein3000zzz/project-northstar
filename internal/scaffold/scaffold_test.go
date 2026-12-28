@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/lein3000zzz/project-northstar/internal/bundle"
 	"github.com/lein3000zzz/project-northstar/internal/manifest"
@@ -128,6 +129,8 @@ func TestGenerateRejects(t *testing.T) {
 		{"uppercase name", func(r *scaffold.Request) { r.Name = "Orders" }, "must be lowercase"},
 		{"path as name", func(r *scaffold.Request) { r.Name = "../orders" }, "must be lowercase"},
 		{"reserved name", func(r *scaffold.Request) { r.Name = "internal" }, "reserved"},
+		{"Windows device name", func(r *scaffold.Request) { r.Name = "com1" }, "reserved"},
+		{"vendor in module", func(r *scaffold.Request) { r.Module = "example.com/vendor/x" }, "special meaning"},
 		{"no module", func(r *scaffold.Request) { r.Module = "" }, "--module"},
 		{"bad module", func(r *scaffold.Request) { r.Module = "orders" }, "missing dot"},
 		{"unknown language", func(r *scaffold.Request) { r.Language = "cobol" }, "choose one of: go"},
@@ -179,11 +182,11 @@ func TestWriteCleansUpAfterFailure(t *testing.T) {
 	// "a/b" cannot be created because "a" is a file. Sorted order writes "a"
 	// first, so there is something to clean up.
 	project := &scaffold.Project{Files: map[string][]byte{"0/kept": nil, "a": nil, "a/b": nil}}
-	dir := t.TempDir()
-	if err := project.Write(dir); err == nil {
+	parent := t.TempDir()
+	if err := project.Write(filepath.Join(parent, "new", "orders")); err == nil {
 		t.Fatal("expected an error")
 	}
-	if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
+	if entries, err := os.ReadDir(parent); err != nil || len(entries) != 0 {
 		t.Errorf("left behind %v (%v)", entries, err)
 	}
 }
@@ -215,4 +218,20 @@ func filesIn(t *testing.T, dir string) []string {
 	}
 	slices.Sort(files)
 	return files
+}
+
+func TestGenerateRejectsBundleThatIgnoresTheRequest(t *testing.T) {
+	const catalog = "schema: 1\nversion: 1.0.0\nlanguages: {go: {title: Go, architectures: {hexagonal: x}}}\n"
+	const loose = "schema: 1\nlanguage: go\narchitecture: hexagonal\nguard: none\ntemplates: 1.0.0\n" +
+		"layers: {cmd: {path: cmd, may_import: []}}\n"
+	b, err := bundle.Open(fstest.MapFS{
+		"bundle.yaml":                      {Data: []byte(catalog)},
+		"go/hexagonal/northstar.yaml.tmpl": {Data: []byte(loose)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scaffold.Generate(b, request()); err == nil || !strings.Contains(err.Error(), "does not match the request") {
+		t.Errorf("err = %v", err)
+	}
 }

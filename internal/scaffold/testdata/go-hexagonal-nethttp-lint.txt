@@ -64,6 +64,8 @@ formatters:
 # Change the rules there, then run `northstar sync`.
 version: 3
 workdir: .
+exclude:
+  - vendor
 allow:
   depOnAnyVendor: false
   deepScan: false
@@ -130,10 +132,41 @@ linters:
         confine-1:
           files:
             - $all
-            - '!**/internal/adapters/**'
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
           deny:
-            - pkg: net/http
-              desc: only allowed in internal/adapters
+            - pkg: database/sql$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: database/sql/
+              desc: only allowed in internal/adapters, cmd
+        confine-2:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: net$
+              desc: only allowed in internal/adapters, cmd
+        confine-3:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: net/http$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: net/http/
+              desc: only allowed in internal/adapters, cmd
+        confine-4:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: os/exec$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: os/exec/
+              desc: only allowed in internal/adapters, cmd
 
 ==> Makefile <==
 .DEFAULT_GOAL := build
@@ -189,7 +222,7 @@ The rules are defined in [`northstar.yaml`](northstar.yaml).
 ==> api/openapi.yaml <==
 openapi: 3.1.0
 info:
-  title: orders
+  title: "orders"
   version: 0.1.0
 paths:
   /healthz:
@@ -217,6 +250,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Task" }
         "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "500": { $ref: "#/components/responses/Error" }
   /tasks/{id}:
     get:
@@ -375,17 +409,18 @@ import (
 type fakeTasks struct{}
 
 func (fakeTasks) Create(_ context.Context, title string) (domain.Task, error) {
-	if title == "break" {
+	switch title {
+	case "break":
 		return domain.Task{}, errors.New("secret detail")
 	}
 	return domain.NewTask("1", title)
 }
 
 func (fakeTasks) Get(_ context.Context, id string) (domain.Task, error) {
-	if id != "1" {
+	if id != "1" && id != "a b" {
 		return domain.Task{}, domain.ErrTaskNotFound
 	}
-	return domain.Task{ID: "1", Title: "Write docs"}, nil
+	return domain.Task{ID: id, Title: "Write docs"}, nil
 }
 
 func TestRoutes(t *testing.T) {
@@ -399,8 +434,10 @@ func TestRoutes(t *testing.T) {
 		{"create", "POST", "/tasks", `{"title":"Write docs"}`, 201, `{"id":"1","title":"Write docs"}` + "\n"},
 		{"create without title", "POST", "/tasks", `{}`, 400, `{"error":"task title is empty"}` + "\n"},
 		{"create with bad JSON", "POST", "/tasks", `{`, 400, `{"error":"body is not valid JSON"}` + "\n"},
+		{"create with trailing data", "POST", "/tasks", `{"title":"a"} b`, 400, `{"error":"body is not valid JSON"}` + "\n"},
 		{"create fails", "POST", "/tasks", `{"title":"break"}`, 500, `{"error":"internal error"}` + "\n"},
 		{"get", "GET", "/tasks/1", "", 200, `{"id":"1","title":"Write docs"}` + "\n"},
+		{"get with encoded ID", "GET", "/tasks/a%20b", "", 200, `{"id":"a b","title":"Write docs"}` + "\n"},
 		{"get missing", "GET", "/tasks/2", "", 404, `{"error":"task not found"}` + "\n"},
 	}
 	for _, tt := range tests {
@@ -425,6 +462,7 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	nethttp "net/http"
 
@@ -457,11 +495,16 @@ func registerTasks(mux *nethttp.ServeMux, tasks ports.TaskService) {
 
 func (h taskHandler) create(w nethttp.ResponseWriter, r *nethttp.Request) {
 	var body createTaskRequest
-	if err := json.NewDecoder(nethttp.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil {
+	data, err := io.ReadAll(nethttp.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
 		if _, tooLarge := errors.AsType[*nethttp.MaxBytesError](err); tooLarge {
 			writeJSON(w, nethttp.StatusRequestEntityTooLarge, errorResponse{Error: "body is too large"})
 			return
 		}
+		writeJSON(w, nethttp.StatusBadRequest, errorResponse{Error: "body could not be read"})
+		return
+	}
+	if err := json.Unmarshal(data, &body); err != nil {
 		writeJSON(w, nethttp.StatusBadRequest, errorResponse{Error: "body is not valid JSON"})
 		return
 	}
@@ -810,7 +853,11 @@ layers:
     may_import: ["*"]
     external: ["*"]
 
-# Packages that may only be imported below the listed directories.
+# Packages that may only be imported below the listed directories. An entry
+# covers the packages below it too, unless it ends in "$".
 confine:
-  net/http: [internal/adapters]
+  database/sql: [internal/adapters, cmd]
+  net$: [internal/adapters, cmd]
+  net/http: [internal/adapters, cmd]
+  os/exec: [internal/adapters, cmd]
 

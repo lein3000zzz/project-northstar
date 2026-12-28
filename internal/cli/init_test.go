@@ -84,6 +84,8 @@ func TestInitErrors(t *testing.T) {
 		{"directory in use", initArgs(full, "--name", "orders"), "is not empty (found notes.txt)"},
 		{"directory in use, dry run", initArgs(full, "--name", "orders", "--dry-run"), "is not empty"},
 		{"agents without equals sign", []string{"init", "--agents", "claude", "-l", "go", "-a", "hexagonal"}, "--agents=claude"},
+		{"several agents without equals sign", []string{"init", "--agents", "claude,gemini", "--name", "x", "-l", "go", "-a", "hexagonal"}, "--agents=claude,gemini"},
+		{"all agents and an unknown one", initArgs("orders", "--agents=all,hal", "--dry-run"), "do not combine"},
 		{"unknown agent", initArgs("orders", "--agents=hal", "--dry-run"), `unknown agent "hal"`},
 	}
 	for _, tt := range tests {

@@ -58,17 +58,19 @@ func (p *Project) Paths() []string { return slices.Sorted(maps.Keys(p.Files)) }
 
 const agentsFile = "AGENTS.md"
 
-var projectName = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
-
-// reservedNames have a meaning of their own as a directory or binary name.
-var reservedNames = []string{"internal", "main", "test", "testdata", "vendor", "con", "prn", "aux", "nul"}
+var (
+	projectName = regexp.MustCompile(`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`)
+	// reservedName matches names that mean something else as a directory or
+	// binary, to Go or to Windows.
+	reservedName = regexp.MustCompile(`^(internal|main|test|testdata|vendor|con|prn|aux|nul|com\d|lpt\d)$`)
+)
 
 // CheckName reports whether name works as a project name in every language.
 func CheckName(name string) error {
 	if !projectName.MatchString(name) || len(name) > 64 {
 		return fmt.Errorf("project name %q must be lowercase words joined by hyphens, starting with a letter", name)
 	}
-	if slices.Contains(reservedNames, name) {
+	if reservedName.MatchString(name) {
 		return fmt.Errorf("project name %q is reserved, choose another", name)
 	}
 	return nil
@@ -81,6 +83,9 @@ func CheckModule(modulePath string) error {
 	}
 	if err := module.CheckPath(modulePath); err != nil {
 		return fmt.Errorf("invalid module path: %w", err)
+	}
+	if slices.Contains(strings.Split(modulePath, "/"), "vendor") {
+		return fmt.Errorf("invalid module path %q: Go gives \"vendor\" a special meaning", modulePath)
 	}
 	return nil
 }
@@ -132,6 +137,10 @@ func Generate(b *bundle.Bundle, req Request) (*Project, error) {
 	m, err := manifest.Parse(files[manifest.FileName])
 	if err != nil {
 		return nil, fmt.Errorf("template bundle %s: %w", b.Catalog.Version, err)
+	}
+	if m.Language != req.Language || m.Architecture != req.Architecture || m.Guard != req.Guard ||
+		!maps.Equal(m.Options, options) {
+		return nil, fmt.Errorf("template bundle %s: its manifest does not match the request", b.Catalog.Version)
 	}
 	guards, err := guard.Files(m)
 	if err != nil {
@@ -192,7 +201,15 @@ func (p *Project) Write(dir string) (err error) {
 	if err := CheckTarget(dir); err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	parents, err := makeParents(dir)
+	defer func() {
+		if err != nil {
+			for _, name := range slices.Backward(parents) {
+				_ = os.Remove(name)
+			}
+		}
+	}()
+	if err != nil {
 		return err
 	}
 	root, err := os.OpenRoot(dir)
@@ -228,6 +245,24 @@ func (p *Project) Write(dir string) (err error) {
 		}
 	}
 	return nil
+}
+
+// makeParents creates dir and its missing parents, returning those it created.
+func makeParents(dir string) ([]string, error) {
+	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		return nil, nil
+	}
+	var created []string
+	if parent := filepath.Dir(dir); parent != dir {
+		var err error
+		if created, err = makeParents(parent); err != nil {
+			return created, err
+		}
+	}
+	if err := os.Mkdir(dir, 0o755); err != nil { // #nosec G301 -- a project directory is not secret
+		return created, err
+	}
+	return append(created, dir), nil
 }
 
 // makeDirs creates dir and its missing parents, returning those it created.

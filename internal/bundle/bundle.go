@@ -29,9 +29,17 @@ const (
 	sharedDir   = "_shared"
 	suffix      = ".tmpl"
 	namePart    = "__name__"
+
+	// Generated files are small. The limits stop a broken or hostile template
+	// from filling memory.
+	maxFileBytes  = 1 << 20
+	maxTotalBytes = 16 << 20
 )
 
-var bundleVersion = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+var (
+	bundleVersion = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+	pathElement   = regexp.MustCompile(`^[A-Za-z0-9._-]*[A-Za-z0-9_-]$`)
+)
 
 // Catalog describes what a bundle can generate.
 type Catalog struct {
@@ -170,6 +178,7 @@ func unknown(kind, got string, known []string) error {
 // nothing but whitespace are left out, which is how a template opts out.
 func (b *Bundle) Render(language string, data Data) (map[string][]byte, error) {
 	out := map[string][]byte{}
+	total := 0
 	for _, layer := range []string{sharedDir, data.Architecture} {
 		root := path.Join(language, layer)
 		err := fs.WalkDir(b.files, root, func(file string, entry fs.DirEntry, err error) error {
@@ -182,9 +191,15 @@ func (b *Bundle) Render(language string, data Data) (map[string][]byte, error) {
 			if entry.IsDir() {
 				return nil
 			}
+			if !entry.Type().IsRegular() {
+				return fmt.Errorf("%s: not a regular file", file)
+			}
 			target, content, err := b.renderFile(root, file, data)
 			if err != nil {
 				return err
+			}
+			if total += len(content); total > maxTotalBytes {
+				return fmt.Errorf("templates produce more than %d bytes", maxTotalBytes)
 			}
 			delete(out, target)
 			// Conditionals leave uneven blank lines at the end of a file.
@@ -206,8 +221,8 @@ func (b *Bundle) renderFile(root, file string, data Data) (string, []byte, error
 		return "", nil, fmt.Errorf("%s: template files must end in %s", file, suffix)
 	}
 	target = strings.ReplaceAll(target, namePart, data.Name)
-	if !fs.ValidPath(target) || !filepath.IsLocal(filepath.FromSlash(target)) {
-		return "", nil, fmt.Errorf("%s: output path %q is not inside the project", file, target)
+	if err := checkOutputPath(target); err != nil {
+		return "", nil, fmt.Errorf("%s: %w", file, err)
 	}
 	raw, err := fs.ReadFile(b.files, file)
 	if err != nil {
@@ -218,8 +233,37 @@ func (b *Bundle) renderFile(root, file string, data Data) (string, []byte, error
 		return "", nil, err
 	}
 	var buf bytes.Buffer
-	if err := tmpl.Execute(&buf, data); err != nil {
+	if err := tmpl.Execute(&limitedWriter{buf: &buf, left: maxFileBytes}, data); err != nil {
 		return "", nil, err
 	}
 	return target, buf.Bytes(), nil
+}
+
+// checkOutputPath accepts paths that mean the same plain file on every
+// platform. Anything inside .git is refused because git runs commands that its
+// configuration names.
+func checkOutputPath(target string) error {
+	if !fs.ValidPath(target) || !filepath.IsLocal(filepath.FromSlash(target)) {
+		return fmt.Errorf("output path %q is not inside the project", target)
+	}
+	for element := range strings.SplitSeq(target, "/") {
+		if !pathElement.MatchString(element) || strings.EqualFold(element, ".git") {
+			return fmt.Errorf("output path %q is not allowed", target)
+		}
+	}
+	return nil
+}
+
+// limitedWriter fails once more than left bytes are written.
+type limitedWriter struct {
+	buf  *bytes.Buffer
+	left int
+}
+
+func (w *limitedWriter) Write(p []byte) (int, error) {
+	if len(p) > w.left {
+		return 0, fmt.Errorf("output is larger than %d bytes", maxFileBytes)
+	}
+	w.left -= len(p)
+	return w.buf.Write(p)
 }

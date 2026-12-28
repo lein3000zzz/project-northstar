@@ -72,6 +72,8 @@ formatters:
 # Change the rules there, then run `northstar sync`.
 version: 3
 workdir: .
+exclude:
+  - vendor
 allow:
   depOnAnyVendor: false
   deepScan: false
@@ -138,24 +140,59 @@ linters:
         confine-1:
           files:
             - $all
-            - '!**/internal/adapters/http/**'
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
           deny:
-            - pkg: github.com/fasthttp/router
-              desc: only allowed in internal/adapters/http
+            - pkg: database/sql$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: database/sql/
+              desc: only allowed in internal/adapters, cmd
         confine-2:
           files:
             - $all
-            - '!**/internal/adapters/http/**'
+            - '!${base-path}/internal/adapters/http/**'
           deny:
-            - pkg: github.com/valyala/fasthttp
+            - pkg: github.com/fasthttp/router$
+              desc: only allowed in internal/adapters/http
+            - pkg: github.com/fasthttp/router/
               desc: only allowed in internal/adapters/http
         confine-3:
           files:
             - $all
-            - '!**/internal/adapters/**'
+            - '!${base-path}/internal/adapters/http/**'
           deny:
-            - pkg: net/http
-              desc: only allowed in internal/adapters
+            - pkg: github.com/valyala/fasthttp$
+              desc: only allowed in internal/adapters/http
+            - pkg: github.com/valyala/fasthttp/
+              desc: only allowed in internal/adapters/http
+        confine-4:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: net$
+              desc: only allowed in internal/adapters, cmd
+        confine-5:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: net/http$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: net/http/
+              desc: only allowed in internal/adapters, cmd
+        confine-6:
+          files:
+            - $all
+            - '!${base-path}/internal/adapters/**'
+            - '!${base-path}/cmd/**'
+          deny:
+            - pkg: os/exec$
+              desc: only allowed in internal/adapters, cmd
+            - pkg: os/exec/
+              desc: only allowed in internal/adapters, cmd
 
 ==> AGENTS.md <==
 # orders
@@ -255,7 +292,7 @@ The rules are defined in [`northstar.yaml`](northstar.yaml).
 ==> api/openapi.yaml <==
 openapi: 3.1.0
 info:
-  title: orders
+  title: "orders"
   version: 0.1.0
 paths:
   /healthz:
@@ -283,6 +320,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Task" }
         "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "500": { $ref: "#/components/responses/Error" }
   /tasks/{id}:
     get:
@@ -439,6 +477,11 @@ package http
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net"
+	"runtime/debug"
 	"time"
 
 	"github.com/fasthttp/router"
@@ -462,12 +505,14 @@ type Server struct {
 // NewServer returns a server with every route registered.
 func NewServer(tasks ports.TaskService) *Server {
 	r := router.New()
+	r.PanicHandler = handlePanic
 	r.GET("/healthz", func(ctx *fasthttp.RequestCtx) {
 		ctx.SetStatusCode(fasthttp.StatusNoContent)
 	})
 	registerTasks(r, tasks)
 	return &Server{server: &fasthttp.Server{
 		Handler:               r.Handler,
+		ErrorHandler:          handleProtocolError,
 		ReadTimeout:           requestTimeout,
 		WriteTimeout:          requestTimeout,
 		IdleTimeout:           idleTimeout,
@@ -491,6 +536,41 @@ func (s *Server) Run(ctx context.Context, addr string) error {
 	return s.server.ShutdownWithContext(ctx)
 }
 
+type errorResponse struct {
+	Error string `json:"error"`
+}
+
+// handlePanic keeps one failing request from stopping the whole service, which
+// is what fasthttp does by default.
+func handlePanic(rc *fasthttp.RequestCtx, cause any) {
+	slog.Error("request panicked", "method", string(rc.Method()), "path", string(rc.Path()),
+		"cause", cause, "stack", string(debug.Stack()))
+	rc.ResetBody()
+	writeJSON(rc, fasthttp.StatusInternalServerError, errorResponse{Error: "internal error"})
+}
+
+// handleProtocolError answers requests that fail before reaching a route.
+func handleProtocolError(rc *fasthttp.RequestCtx, err error) {
+	status := fasthttp.StatusBadRequest
+	message := "request could not be read"
+	if _, ok := errors.AsType[*fasthttp.ErrSmallBuffer](err); ok {
+		status, message = fasthttp.StatusRequestHeaderFieldsTooLarge, "headers are too large"
+	} else if netErr, ok := errors.AsType[net.Error](err); ok && netErr.Timeout() {
+		status, message = fasthttp.StatusRequestTimeout, "request timed out"
+	} else if errors.Is(err, fasthttp.ErrBodyTooLarge) {
+		status, message = fasthttp.StatusRequestEntityTooLarge, "body is too large"
+	}
+	writeJSON(rc, status, errorResponse{Error: message})
+}
+
+func writeJSON(rc *fasthttp.RequestCtx, status int, body any) {
+	rc.SetStatusCode(status)
+	rc.SetContentType("application/json")
+	if err := json.NewEncoder(rc).Encode(body); err != nil {
+		slog.Error("write response", "error", err)
+	}
+}
+
 ==> internal/adapters/http/server_test.go <==
 package http
 
@@ -507,17 +587,20 @@ import (
 type fakeTasks struct{}
 
 func (fakeTasks) Create(_ context.Context, title string) (domain.Task, error) {
-	if title == "break" {
+	switch title {
+	case "break":
 		return domain.Task{}, errors.New("secret detail")
+	case "panic":
+		panic("secret detail")
 	}
 	return domain.NewTask("1", title)
 }
 
 func (fakeTasks) Get(_ context.Context, id string) (domain.Task, error) {
-	if id != "1" {
+	if id != "1" && id != "a b" {
 		return domain.Task{}, domain.ErrTaskNotFound
 	}
-	return domain.Task{ID: "1", Title: "Write docs"}, nil
+	return domain.Task{ID: id, Title: "Write docs"}, nil
 }
 
 func TestRoutes(t *testing.T) {
@@ -531,8 +614,11 @@ func TestRoutes(t *testing.T) {
 		{"create", "POST", "/tasks", `{"title":"Write docs"}`, 201, `{"id":"1","title":"Write docs"}` + "\n"},
 		{"create without title", "POST", "/tasks", `{}`, 400, `{"error":"task title is empty"}` + "\n"},
 		{"create with bad JSON", "POST", "/tasks", `{`, 400, `{"error":"body is not valid JSON"}` + "\n"},
+		{"create with trailing data", "POST", "/tasks", `{"title":"a"} b`, 400, `{"error":"body is not valid JSON"}` + "\n"},
+		{"create panics", "POST", "/tasks", `{"title":"panic"}`, 500, `{"error":"internal error"}` + "\n"},
 		{"create fails", "POST", "/tasks", `{"title":"break"}`, 500, `{"error":"internal error"}` + "\n"},
 		{"get", "GET", "/tasks/1", "", 200, `{"id":"1","title":"Write docs"}` + "\n"},
+		{"get with encoded ID", "GET", "/tasks/a%20b", "", 200, `{"id":"a b","title":"Write docs"}` + "\n"},
 		{"get missing", "GET", "/tasks/2", "", 404, `{"error":"task not found"}` + "\n"},
 	}
 	for _, tt := range tests {
@@ -564,6 +650,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/url"
 
 	"github.com/fasthttp/router"
 	"github.com/valyala/fasthttp"
@@ -583,10 +670,6 @@ type createTaskRequest struct {
 type taskResponse struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
-}
-
-type errorResponse struct {
-	Error string `json:"error"`
 }
 
 func registerTasks(r *router.Router, tasks ports.TaskService) {
@@ -612,15 +695,23 @@ func (h taskHandler) create(rc *fasthttp.RequestCtx) {
 }
 
 func (h taskHandler) get(rc *fasthttp.RequestCtx) {
-	id, _ := rc.UserValue("id").(string)
 	ctx, cancel := requestContext()
 	defer cancel()
-	task, err := h.tasks.Get(ctx, id)
+	task, err := h.tasks.Get(ctx, pathValue(rc, "id"))
 	if err != nil {
 		writeError(rc, err)
 		return
 	}
 	writeJSON(rc, fasthttp.StatusOK, taskResponse(task))
+}
+
+// pathValue returns a decoded path parameter. The router leaves them encoded.
+func pathValue(rc *fasthttp.RequestCtx, name string) string {
+	raw, _ := rc.UserValue(name).(string)
+	if value, err := url.PathUnescape(raw); err == nil {
+		return value
+	}
+	return raw
 }
 
 // requestContext returns the context to pass inwards. A fasthttp.RequestCtx is
@@ -638,14 +729,6 @@ func writeError(rc *fasthttp.RequestCtx, err error) {
 	default:
 		slog.Error("request failed", "method", string(rc.Method()), "path", string(rc.Path()), "error", err)
 		writeJSON(rc, fasthttp.StatusInternalServerError, errorResponse{Error: "internal error"})
-	}
-}
-
-func writeJSON(rc *fasthttp.RequestCtx, status int, body any) {
-	rc.SetStatusCode(status)
-	rc.SetContentType("application/json")
-	if err := json.NewEncoder(rc).Encode(body); err != nil {
-		slog.Error("write response", "error", err)
 	}
 }
 
@@ -993,9 +1076,13 @@ layers:
     may_import: ["*"]
     external: ["*"]
 
-# Packages that may only be imported below the listed directories.
+# Packages that may only be imported below the listed directories. An entry
+# covers the packages below it too, unless it ends in "$".
 confine:
+  database/sql: [internal/adapters, cmd]
   github.com/fasthttp/router: [internal/adapters/http]
   github.com/valyala/fasthttp: [internal/adapters/http]
-  net/http: [internal/adapters]
+  net$: [internal/adapters, cmd]
+  net/http: [internal/adapters, cmd]
+  os/exec: [internal/adapters, cmd]
 

@@ -33,10 +33,14 @@ layers:
     may_import: ["*"]
     external: ["*"]
 
-# Packages that may only be imported below the listed directories.
+# Packages that may only be imported below the listed directories. An entry
+# covers the packages below it too, unless it ends in "$".
 confine:
+  database/sql: [internal/adapters, cmd]
 [[- if eq .Options.http "fasthttp" ]]
   github.com/fasthttp/router: [internal/adapters/http]
   github.com/valyala/fasthttp: [internal/adapters/http]
 [[- end ]]
-  net/http: [internal/adapters]
+  net$: [internal/adapters, cmd]
+  net/http: [internal/adapters, cmd]
+  os/exec: [internal/adapters, cmd]

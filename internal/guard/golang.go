@@ -18,6 +18,7 @@ const (
 type archFile struct {
 	Version    int                      `yaml:"version"`
 	Workdir    string                   `yaml:"workdir"`
+	Exclude    []string                 `yaml:"exclude"`
 	Allow      archAllow                `yaml:"allow"`
 	Vendors    map[string]archComponent `yaml:"vendors,omitempty"`
 	Components map[string]archComponent `yaml:"components"`
@@ -58,6 +59,7 @@ func goArchLint(m *manifest.Manifest) archFile {
 	file := archFile{
 		Version:    3,
 		Workdir:    ".",
+		Exclude:    []string{"vendor"},
 		Vendors:    map[string]archComponent{},
 		Components: map[string]archComponent{},
 		Deps:       map[string]archDeps{},
@@ -137,14 +139,25 @@ func goDepguard(m *manifest.Manifest) golangciFile {
 		dirs := m.Confine[pkg]
 		files := []string{"$all"}
 		for _, dir := range dirs {
-			files = append(files, "!**/"+dir+"/**")
+			// Without the base path, internal/domain/<dir>/ would match too.
+			files = append(files, "!${base-path}/"+dir+"/**")
 		}
 		// golangci-lint splits keys at dots, so a package path cannot be one.
 		rules[fmt.Sprintf("confine-%d", i+1)] = depguardRule{
 			Files: files,
-			Deny:  []depguardDeny{{Pkg: pkg, Desc: "only allowed in " + strings.Join(dirs, ", ")}},
+			Deny:  denyPackage(pkg, "only allowed in "+strings.Join(dirs, ", ")),
 		}
 	}
 	file.Linters.Settings.Depguard.Rules = rules
 	return file
+}
+
+// denyPackage denies pkg and the packages below it, or only pkg itself if it
+// ends in "$". depguard matches bare names by prefix, which would also deny
+// unrelated packages such as pkg-extra.
+func denyPackage(pkg, desc string) []depguardDeny {
+	if strings.HasSuffix(pkg, manifest.Exact) {
+		return []depguardDeny{{Pkg: pkg, Desc: desc}}
+	}
+	return []depguardDeny{{Pkg: pkg + "$", Desc: desc}, {Pkg: pkg + "/", Desc: desc}}
 }

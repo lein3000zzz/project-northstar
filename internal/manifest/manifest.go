@@ -25,6 +25,9 @@ const Schema = 1
 // Any allows everything when used in may_import or external.
 const Any = "*"
 
+// Exact ends a confine entry that covers one package but not those below it.
+const Exact = "$"
+
 // Guard is how strictly a project enforces its architecture.
 type Guard string
 
@@ -42,15 +45,16 @@ func Guards() []string {
 
 // Manifest is the content of northstar.yaml.
 type Manifest struct {
-	Schema       int                 `yaml:"schema"`
-	Language     string              `yaml:"language"`
-	Architecture string              `yaml:"architecture"`
-	Guard        Guard               `yaml:"guard"`
-	Templates    string              `yaml:"templates"`
-	Options      map[string]string   `yaml:"options,omitempty"`
-	Tools        map[string]string   `yaml:"tools,omitempty"`
-	Layers       map[string]Layer    `yaml:"layers"`
-	Confine      map[string][]string `yaml:"confine,omitempty"`
+	Schema       int               `yaml:"schema"`
+	Language     string            `yaml:"language"`
+	Architecture string            `yaml:"architecture"`
+	Guard        Guard             `yaml:"guard"`
+	Templates    string            `yaml:"templates"`
+	Options      map[string]string `yaml:"options,omitempty"`
+	Tools        map[string]string `yaml:"tools,omitempty"`
+	Layers       map[string]Layer  `yaml:"layers"`
+	// Confine maps a package to the only directories that may import it.
+	Confine map[string][]string `yaml:"confine,omitempty"`
 }
 
 // Layer is one architectural layer and what it may depend on.

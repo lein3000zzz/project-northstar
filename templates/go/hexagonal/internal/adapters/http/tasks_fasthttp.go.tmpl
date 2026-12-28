@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/url"
 
 	"github.com/fasthttp/router"
 	"github.com/valyala/fasthttp"
@@ -25,10 +26,6 @@ type createTaskRequest struct {
 type taskResponse struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`
-}
-
-type errorResponse struct {
-	Error string `json:"error"`
 }
 
 func registerTasks(r *router.Router, tasks ports.TaskService) {
@@ -54,15 +51,23 @@ func (h taskHandler) create(rc *fasthttp.RequestCtx) {
 }
 
 func (h taskHandler) get(rc *fasthttp.RequestCtx) {
-	id, _ := rc.UserValue("id").(string)
 	ctx, cancel := requestContext()
 	defer cancel()
-	task, err := h.tasks.Get(ctx, id)
+	task, err := h.tasks.Get(ctx, pathValue(rc, "id"))
 	if err != nil {
 		writeError(rc, err)
 		return
 	}
 	writeJSON(rc, fasthttp.StatusOK, taskResponse(task))
+}
+
+// pathValue returns a decoded path parameter. The router leaves them encoded.
+func pathValue(rc *fasthttp.RequestCtx, name string) string {
+	raw, _ := rc.UserValue(name).(string)
+	if value, err := url.PathUnescape(raw); err == nil {
+		return value
+	}
+	return raw
 }
 
 // requestContext returns the context to pass inwards. A fasthttp.RequestCtx is
@@ -80,14 +85,6 @@ func writeError(rc *fasthttp.RequestCtx, err error) {
 	default:
 		slog.Error("request failed", "method", string(rc.Method()), "path", string(rc.Path()), "error", err)
 		writeJSON(rc, fasthttp.StatusInternalServerError, errorResponse{Error: "internal error"})
-	}
-}
-
-func writeJSON(rc *fasthttp.RequestCtx, status int, body any) {
-	rc.SetStatusCode(status)
-	rc.SetContentType("application/json")
-	if err := json.NewEncoder(rc).Encode(body); err != nil {
-		slog.Error("write response", "error", err)
 	}
 }
 [[ end ]]

@@ -1,6 +1,6 @@
 openapi: 3.1.0
 info:
-  title: [[ .Name ]]
+  title: "[[ .Name ]]"
   version: 0.1.0
 paths:
   /healthz:
@@ -29,6 +29,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Task" }
         "400": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "500": { $ref: "#/components/responses/Error" }
   /tasks/{id}:
     get:

@@ -4,6 +4,7 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	nethttp "net/http"
 
@@ -36,11 +37,16 @@ func registerTasks(mux *nethttp.ServeMux, tasks ports.TaskService) {
 
 func (h taskHandler) create(w nethttp.ResponseWriter, r *nethttp.Request) {
 	var body createTaskRequest
-	if err := json.NewDecoder(nethttp.MaxBytesReader(w, r.Body, maxBodyBytes)).Decode(&body); err != nil {
+	data, err := io.ReadAll(nethttp.MaxBytesReader(w, r.Body, maxBodyBytes))
+	if err != nil {
 		if _, tooLarge := errors.AsType[*nethttp.MaxBytesError](err); tooLarge {
 			writeJSON(w, nethttp.StatusRequestEntityTooLarge, errorResponse{Error: "body is too large"})
 			return
 		}
+		writeJSON(w, nethttp.StatusBadRequest, errorResponse{Error: "body could not be read"})
+		return
+	}
+	if err := json.Unmarshal(data, &body); err != nil {
 		writeJSON(w, nethttp.StatusBadRequest, errorResponse{Error: "body is not valid JSON"})
 		return
 	}

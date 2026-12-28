@@ -57,4 +57,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: 1.27.x
+          # A cache of its own, so the compiled linters are kept.
+          cache-dependency-path: test/e2e/e2e_test.go
       - run: make e2e

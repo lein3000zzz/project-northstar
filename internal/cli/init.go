@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -85,9 +86,14 @@ func runInit(cmd *cobra.Command, args []string, flags initFlags) error {
 	agentRules := cmd.Flags().Changed("agents")
 	agents := flags.agents
 	if slices.Contains(agents, allAgents) {
-		// "--agents claude" parses as a bare --agents and a directory.
-		if slices.Contains(scaffold.Agents(), dir) {
-			return fmt.Errorf("use --agents=%s, with an equals sign (or ./%s if that is the directory)", dir, dir)
+		for name := range strings.SplitSeq(dir, ",") {
+			// "--agents claude" parses as a bare --agents and a directory.
+			if slices.Contains(scaffold.Agents(), name) {
+				return fmt.Errorf("use --agents=%s, with an equals sign (or ./%s if that is the directory)", dir, dir)
+			}
+		}
+		if len(agents) > 1 {
+			return errors.New("--agents=all already covers every agent, do not combine it with others")
 		}
 		agents = scaffold.Agents()
 	}
@@ -186,6 +192,9 @@ func report(w io.Writer, result initResult, asJSON bool, dir string) error {
 		fmt.Fprintf(&out, "Created %s (%s, %s) in %s\n\nNext:\n",
 			result.Name, result.Language, result.Architecture, result.Directory)
 		if dir != "." {
+			if strings.ContainsAny(dir, " \t'\"$&;()") {
+				dir = strconv.Quote(dir)
+			}
 			fmt.Fprintf(&out, "  cd %s\n", dir)
 		}
 		out.WriteString("  make test\n  make run\n")

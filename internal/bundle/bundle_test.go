@@ -1,6 +1,8 @@
 package bundle_test
 
 import (
+	"fmt"
+	"io/fs"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -85,6 +87,12 @@ func TestRenderRejects(t *testing.T) {
 		{"file without suffix", "go/hexagonal/x", "x", "must end in .tmpl"},
 		{"unknown option", "go/hexagonal/x.tmpl", "[[ .Options.nope ]]", "nope"},
 		{"unknown value", "go/hexagonal/x.tmpl", "[[ .Nope ]]", "Nope"},
+		{"parent directory", "go/hexagonal/...tmpl", "x", "not inside the project"},
+		{"git configuration", "go/hexagonal/.git/config.tmpl", "x", "is not allowed"},
+		{"git configuration in capitals", "go/hexagonal/sub/.GIT/config.tmpl", "x", "is not allowed"},
+		{"trailing dot", "go/hexagonal/.git./config.tmpl", "x", "is not allowed"},
+		{"backslash", `go/hexagonal/.git\config.tmpl`, "x", "output path"},
+		{"huge file", "go/hexagonal/x.tmpl", `[[ printf "%2000000s" "" ]]`, "larger than"},
 		{"broken template", "go/hexagonal/x.tmpl", "[[ if ]]", "missing value"},
 	}
 	for _, tt := range tests {
@@ -113,5 +121,28 @@ func TestResolveOptions(t *testing.T) {
 		if _, err := lang.ResolveOptions(chosen); err == nil {
 			t.Errorf("%v was accepted", chosen)
 		}
+	}
+}
+
+func TestRenderRejectsSymlink(t *testing.T) {
+	b, err := bundle.Open(fstest.MapFS{
+		"bundle.yaml":         {Data: []byte(catalog)},
+		"go/hexagonal/x.tmpl": {Data: []byte("elsewhere"), Mode: fs.ModeSymlink},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Render("go", bundle.Data{Architecture: "hexagonal"}); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Errorf("err = %v", err)
+	}
+}
+
+func TestRenderLimitsTotalSize(t *testing.T) {
+	files := map[string]string{}
+	for i := range 20 {
+		files[fmt.Sprintf("go/hexagonal/%d.tmpl", i)] = `[[ printf "%1000000s" "x" ]]`
+	}
+	if _, err := open(t, files).Render("go", bundle.Data{Architecture: "hexagonal"}); err == nil || !strings.Contains(err.Error(), "produce more than") {
+		t.Errorf("err = %v", err)
 	}
 }
