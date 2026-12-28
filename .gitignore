@@ -1,0 +1,9 @@
+# Build output
+/bin/
+/dist/
+coverage.out
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
