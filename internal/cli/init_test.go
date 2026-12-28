@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/lein3000zzz/lein3000-ui-cli-go/lein"
 
 	"github.com/lein3000zzz/project-northstar/internal/fetch"
 )
@@ -24,7 +27,7 @@ func run(t *testing.T, args ...string) (code int, stdout, stderr string) {
 // testEnvironment never reaches the network: its source has nothing to offer.
 func testEnvironment(stdout, stderr io.Writer) environment {
 	return environment{
-		stdin: strings.NewReader(""), stdout: stdout, stderr: stderr,
+		stdin: strings.NewReader(""), stdout: stdout, ui: lein.New(lein.WithOutputs(stdout, stderr)),
 		source: fetch.Source{URL: "https://templates.invalid", Client: &http.Client{Transport: published(nil)}},
 	}
 }
@@ -127,8 +130,12 @@ func TestPinnedVersion(t *testing.T) {
 	}
 }
 
-func TestPrintable(t *testing.T) {
-	if got, want := printable("a\x1b]52;c;eA==\a\tb\nc"), "a\uFFFD]52;c;eA==\uFFFD\tb\nc"; got != want {
-		t.Errorf("printable = %q, want %q", got, want)
+func TestMessagesCannotControlTheTerminal(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	env := testEnvironment(&stdout, &stderr)
+	env.ui.Report(errors.New("a\x1b]52;c;eA==\ab"))
+	env.ui.Notice("a", "b\x1b[2Jc")
+	if strings.ContainsAny(stderr.String(), "\x1b\a") {
+		t.Errorf("stderr = %q", stderr.String())
 	}
 }

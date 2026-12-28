@@ -64,7 +64,8 @@ layers:
 to it was intended. Review those changes like you would review code.
 
 `northstar check` exits with 0 if the architecture is intact, 1 if it is broken,
-and 2 if it could not be checked. Add `--json` for machine-readable output.
+and 2 if it could not be checked. A command
+that is cancelled exits with 130, or 143 after SIGTERM. Add `--json` for machine-readable output.
 
 ## Architectures
 

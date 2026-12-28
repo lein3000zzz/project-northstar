@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/lein3000zzz/lein3000-ui-cli-go/lein"
+
 	"github.com/lein3000zzz/project-northstar/internal/bundle"
 	"github.com/lein3000zzz/project-northstar/internal/fetch"
 	"github.com/lein3000zzz/project-northstar/templates"
@@ -21,19 +23,19 @@ const (
 // loadTemplates returns the bundle to generate from.
 //
 // By default that is the newest published bundle, or the built-in one if it is
-// at least as new or the other cannot be had, which note explains. A pinned
+// at least as new or the other cannot be had, for the returned reason. A pinned
 // version is used exactly or not at all.
-func loadTemplates(ctx context.Context, source fetch.Source, pinned string, offline bool) (b *bundle.Bundle, note string, err error) {
+func loadTemplates(ctx context.Context, source fetch.Source, pinned string, offline bool) (b *bundle.Bundle, reason, err error) {
 	builtIn, err := bundle.Open(templates.FS)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	version := builtIn.Catalog.Version
 	if pinned == version || (offline && pinned == "") {
-		return builtIn, "", nil
+		return builtIn, nil, nil
 	}
 	if offline {
-		return nil, "", fmt.Errorf("templates %s are not built in; only %s is available with --offline", pinned, version)
+		return nil, nil, fmt.Errorf("templates %s are not built in; only %s is available with --offline", pinned, version)
 	}
 
 	parent := ctx
@@ -46,16 +48,25 @@ func loadTemplates(ctx context.Context, source fetch.Source, pinned string, offl
 	b, err = fetchTemplates(ctx, source, pinned, version)
 	switch {
 	case err == nil && b == nil:
-		return builtIn, "", nil
+		return builtIn, nil, nil
 	case err == nil:
-		return b, "", nil
+		return b, nil, nil
 	case parent.Err() != nil:
-		return nil, "", errCancelled
+		return nil, nil, lein.ErrCancelled
 	case pinned != "":
-		return nil, "", fmt.Errorf("get templates %s: %w", pinned, err)
+		return nil, nil, fmt.Errorf("get templates %s: %w", pinned, err)
 	default:
-		return builtIn, fmt.Sprintf("could not get newer templates, using the built-in %s: %v", version, err), nil
+		return builtIn, err, nil
 	}
+}
+
+// loadTemplates shows a person that something is going on meanwhile.
+func (env environment) loadTemplates(ctx context.Context, pinned string, offline, quiet bool) (b *bundle.Bundle, reason, err error) {
+	if env.asker != nil && !offline && !quiet {
+		loading := env.ui.Loading("Looking for newer templates")
+		defer loading.Done()
+	}
+	return loadTemplates(ctx, env.source, pinned, offline)
 }
 
 // fetchTemplates returns the pinned bundle, or the newest if it is newer than

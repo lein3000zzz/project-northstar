@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/lein3000zzz/lein3000-ui-cli-go/lein"
 	"github.com/spf13/cobra"
 
 	"github.com/lein3000zzz/project-northstar/internal/check"
@@ -15,7 +16,7 @@ import (
 	"github.com/lein3000zzz/project-northstar/internal/manifest"
 )
 
-func newCheck() *cobra.Command {
+func newCheck(env environment) *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "check [directory]",
@@ -29,14 +30,14 @@ func newCheck() *cobra.Command {
 			result, err := runCheck(cmd.Context(), args)
 			if err != nil {
 				if asJSON {
-					err = errors.Join(err, writeJSON(cmd.OutOrStdout(), checkResult{Error: err.Error(), Violations: []check.Violation{}}))
+					err = errors.Join(err, writeJSON(env.stdout, checkResult{Error: err.Error(), Violations: []check.Violation{}}))
 				}
 				return err
 			}
 			if asJSON {
-				err = writeJSON(cmd.OutOrStdout(), result)
+				err = writeJSON(env.stdout, result)
 			} else {
-				err = result.print(cmd.OutOrStdout())
+				result.print(env.ui)
 			}
 			if err == nil && !result.OK {
 				err = errViolations
@@ -48,12 +49,12 @@ func newCheck() *cobra.Command {
 	return cmd
 }
 
-func newSync() *cobra.Command {
+func newSync(env environment) *cobra.Command {
 	return &cobra.Command{
 		Use:   "sync [directory]",
 		Short: "Update the generated linter configuration after changing " + manifest.FileName,
 		Args:  cobra.MaximumNArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(_ *cobra.Command, args []string) error {
 			root, m, err := openProject(args)
 			if err != nil {
 				return err
@@ -73,8 +74,8 @@ func newSync() *cobra.Command {
 			if message == "" {
 				message = "Already up to date.\n"
 			}
-			_, err = io.WriteString(cmd.OutOrStdout(), message)
-			return err
+			env.ui.Printf("%s", message)
+			return nil
 		},
 	}
 }
@@ -118,10 +119,10 @@ func runCheck(ctx context.Context, args []string) (checkResult, error) {
 	}, nil
 }
 
-func (r checkResult) print(w io.Writer) error {
+func (r checkResult) print(ui *lein.Printer) {
 	if r.OK {
-		_, err := fmt.Fprintf(w, "OK: the %s architecture of %s is intact.\n", r.Architecture, r.Directory)
-		return err
+		ui.Printf("OK: the %s architecture of %s is intact.\n", r.Architecture, r.Directory)
+		return
 	}
 	var out strings.Builder
 	for _, v := range r.Violations {
@@ -137,8 +138,7 @@ func (r checkResult) print(w io.Writer) error {
 	}
 	fmt.Fprintf(&out, "\n%d %s of the %s architecture in %s. The rules are in its %s.\n",
 		len(r.Violations), noun, r.Architecture, r.Directory, manifest.FileName)
-	_, err := io.WriteString(w, out.String())
-	return err
+	ui.Printf("%s", out.String())
 }
 
 func writeJSON(w io.Writer, v any) error {
